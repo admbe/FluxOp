@@ -4,7 +4,6 @@
 
 # Flux Intelligence
 
-Last reviewed: 2026-09-13
 Provider config: `api/config.py` `FLUX_AI_PROVIDER` / `api/intelligence_assistant.py`
 Report catalog: `api/report_catalog.py` version `2026-08-04.1`
 
@@ -134,9 +133,7 @@ Twenty-two tools are declared (thirty when the knowledge service is enabled). A 
 
 ### Named servers in one call
 
-Until 2026-09-13 a question naming several servers ("CPU and disk for AZW…100, AZW…101, … (six names)") cost two governed calls per server — `search_inventory` to resolve the name, then `get_resource_telemetry` — and hit `FLUX_AI_MAX_TOOL_CALLS` (12) before the answer was written (`tool_limit`). Two production transcripts show 11 and 12 calls and no answer.
-
-`get_fleet_telemetry` now takes `names` (up to 50) and `resourceIds`. Each name is matched case-insensitively against the VM name and the guest computer name Resource Graph reports (`raw_json.computerName`), with any DNS domain suffix ignored on either side, so `azwapp01`, `AZWAPP01`, and `azwapp01.corp.example` all find the same VM. The response carries, per VM:
+Resolving servers one at a time costs two governed calls per server (`search_inventory` to resolve the name, then `get_resource_telemetry`), so a question naming six servers exhausts `FLUX_AI_MAX_TOOL_CALLS` (12) before the answer is written. `get_fleet_telemetry` therefore takes `names` (up to 50) and `resourceIds`. Each name is matched case-insensitively against the VM name and the guest computer name Resource Graph reports (`raw_json.computerName`), with any DNS domain suffix ignored on either side, so `app01`, `APP01`, and `app01.corp.example` all find the same VM. The response carries, per VM:
 
 | Field group | Fields | Source |
 |---|---|---|
@@ -153,9 +150,7 @@ System prompt rule 17 requires one `get_fleet_telemetry` call with every name fo
 
 ### Plan review in one call
 
-Until 2026-09-17 the "Review with Flux" button on the Right-sizing plan page failed in production ("flux-Aug10-1yr-reservable", ~400 VMs) with `The analysis exceeded the governed tool-call limit.`: `get_rightsizing_plan` returned only bucket counts, so the model pulled `get_rightsizing_dossier` for one VM after another until the 12-call budget was gone, and the whole answer was discarded.
-
-`get_rightsizing_plan` now returns, without any argument, every bucket with its members and the unassigned lane with the same fields, up to 400 members in total (`memberCap`) before `truncated` is set. Per member:
+The "Review with Flux" button on the Right-sizing plan page reviews a whole board. If the plan tool returned only bucket counts, the model would pull `get_rightsizing_dossier` for one VM after another until the tool budget was gone. `get_rightsizing_plan` therefore returns, without any argument, every bucket with its members and the unassigned lane with the same fields, up to 400 members in total (`memberCap`) before `truncated` is set. Per member:
 
 | Field group | Fields | Source |
 |---|---|---|
@@ -165,7 +160,7 @@ Until 2026-09-17 the "Review with Flux" button on the Right-sizing plan page fai
 | Commitment | `commitmentCovered` (true/false from the current FOCUS window; null when no FOCUS charges are imported) | `focus_cost_current` |
 | Plan | `decision`, `note` | operational store |
 
-Each bucket keeps `memberCount` (every member) next to `membersReturned`. `bucketKey` still lists one column, with `memberLimit` now up to 400. The system prompt (rule 19) states the approach a plan review takes: one `get_rightsizing_plan`, one `get_fleet_telemetry` with `names` for members that need more metrics, then at most three dossiers for the contested placements, never a dossier per VM; the button's prompt says the same. The Right-sizing plan page always sends the review in Deep analysis mode, which has its own budget (`FLUX_AI_MAX_TOOL_CALLS_DEEP`, 24).
+Each bucket keeps `memberCount` (every member) next to `membersReturned`. `bucketKey` lists one column, with `memberLimit` up to 400. The system prompt (rule 19) states the approach a plan review takes: one `get_rightsizing_plan`, one `get_fleet_telemetry` with `names` for members that need more metrics, then at most three dossiers for the contested placements, never a dossier per VM; the button's prompt says the same. The Right-sizing plan page always sends the review in Deep analysis mode, which has its own budget (`FLUX_AI_MAX_TOOL_CALLS_DEEP`, 24).
 
 ## Mutation boundary
 
@@ -175,21 +170,20 @@ One tool does create Flux application state. `create_rightsizing_board` creates 
 
 ## Anomaly windowDays
 
-Cost anomaly tools honor `windowDays` (default 7). `get_cost_anomalies` with `windowDays>0` reads the full `cost_anomaly_snapshots` history filtered by `evaluated_at` when scoped, so a single quiet evaluation day does not erase a recent high-severity finding. The same `windowDays` history-awareness applies to `GET /api/inventory/changes` (commit `c1a9c3f`).
+Cost anomaly tools honor `windowDays` (default 7). `get_cost_anomalies` with `windowDays>0` reads the full `cost_anomaly_snapshots` history filtered by `evaluated_at` when scoped, so a single quiet evaluation day does not erase a recent high-severity finding. The same `windowDays` history-awareness applies to `GET /api/inventory/changes`.
 
 ## MCP access for external agents
 
 The governed tools above are also served, read-only and session-less, to AI agents outside the application through
 `POST /mcp` (bearer token, off unless `FLUX_MCP_ENABLED` and `FLUX_MCP_TOKEN` are set). The list is derived from
 `TOOL_DEFINITIONS` minus `WRITE_TOOL_NAMES`, so it cannot drift from this catalog; `create_rightsizing_board` is
-never advertised and the executor refuses it on a session-less call anyway. The HATS platform consumes the
-endpoint through its own governed server (`dev-aiops-mcp-flux-westus3-ca`, seven forwarded tools). Contract,
-configuration, rotation and the plan to move the reads out of the Flux process: [MCP-ENDPOINT.md](MCP-ENDPOINT.md).
+never advertised and the executor refuses it on a session-less call anyway. Contract, configuration, rotation and
+the plan to move the reads out of the Flux process: [MCP-ENDPOINT.md](MCP-ENDPOINT.md).
 
 ## Operational notes
 
-- **Build:** `2.0.0` + `ca66a85` (`version.json` → `settings.build_commit`).
-- **Pipeline safety-net** (`72bfcdd`): `.gitea/workflows/deploy.yml` reapplies `FLUX_HOST`, `FLUX_PORT`, `WEBSITE_SKIP_RUNNING_KUDUAGENT`, `FLUX_AUTH_MODE` on every deploy; never use ARM `GET /config/appsettings` for read-modify-write — use `POST /config/appsettings/list` / `az webapp config appsettings set`.
+- **Build:** version and commit come from `version.json` → `settings.build_commit`.
+- **Pipeline safety-net:** the deploy workflow reapplies `FLUX_HOST`, `FLUX_PORT`, `WEBSITE_SKIP_RUNNING_KUDUAGENT`, `FLUX_AUTH_MODE` on every deploy; never use ARM `GET /config/appsettings` for read-modify-write — use `POST /config/appsettings/list` / `az webapp config appsettings set`.
 - **Ports:** dev `8765` (`FLUX_PORT`, `frontend/vite.config.ts` proxy), Rill `8786`, prod `0.0.0.0:8000`. DuckDB is single-writer (`writer.lock`/`*.wal`); `CHECKPOINT` before file copy.
 
 ## Scoring
@@ -217,29 +211,26 @@ Three provider adapters are available, selected with `FLUX_AI_PROVIDER` (default
 | **OpenRouter** | `openrouter` | `google/gemini-2.5-flash-lite` | `openai/gpt-4.1-mini` | `FLUX_OPENROUTER_API_KEY`; optional `FLUX_OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`) |
 | **Azure AI Foundry** | `foundry` | `FLUX_FOUNDRY_CHAT_MODEL` (no default) | `FLUX_FOUNDRY_BENCHMARK_MODEL` (no default) | `FLUX_FOUNDRY_ENDPOINT`, `FLUX_FOUNDRY_API_KEY`, `FLUX_FOUNDRY_API_VERSION` (default `2024-05-01-preview`); optional `FLUX_FOUNDRY_ANTHROPIC_ENDPOINT` / `FLUX_FOUNDRY_ANTHROPIC_API_VERSION` (`2023-06-01`) for Claude deployments via the Anthropic-Messages route |
 
-### Production: the Crown LiteLLM gateway (since 2026-09-12)
+### Using an OpenAI-compatible gateway
 
-Production uses the `openrouter` adapter, which speaks OpenAI Chat Completions, pointed at the Crown LiteLLM
-gateway (hats-mvp `dev-aiops-gw-westus3-ca`, which fronts Azure AI Foundry):
+The `openrouter` adapter speaks OpenAI Chat Completions, so it can point at any compatible endpoint, for example a
+LiteLLM gateway in front of Azure AI Foundry:
 
 | Setting | Value |
 |---|---|
-| `FLUX_AI_PROVIDER` | `openrouter` (also the Administration → AI override) |
-| `FLUX_OPENROUTER_BASE_URL` | `https://dev-aiops-gw-westus3-ca.proudhill-3e9792a1.westus3.azurecontainerapps.io/v1` |
-| `FLUX_OPENROUTER_API_KEY` | Key Vault reference to `kv-flux-prod` secret `litellm-key-flux-intelligence`: the gateway virtual key `flux-intelligence`, allowed `gpt-5-mini` and `gpt-5.5`, $50 per 30 days |
-| `FLUX_OPENROUTER_CHAT_MODEL` / `FLUX_OPENROUTER_BENCHMARK_MODEL` | `gpt-5-mini` (fast) / `gpt-5.5` (deep analysis) |
-| `FLUX_AI_MAX_OUTPUT_TOKENS` | `8192`, the gateway's cap for `gpt-5-mini` |
+| `FLUX_AI_PROVIDER` | `openrouter` (or the Administration → AI override) |
+| `FLUX_OPENROUTER_BASE_URL` | The gateway's `/v1` base URL |
+| `FLUX_OPENROUTER_API_KEY` | A Key Vault reference to the gateway key issued for Flux |
+| `FLUX_OPENROUTER_CHAT_MODEL` / `FLUX_OPENROUTER_BENCHMARK_MODEL` | The gateway model names for Fast and Deep analysis, for example `gpt-5-mini` / `gpt-5.5` |
+| `FLUX_AI_MAX_OUTPUT_TOKENS` | At least `8192` for reasoning models |
 
-**Why it moved.** Until 2026-09-12 production used DeepSeek's own API with `deepseek-v4-flash`. After a governed tool
-call the model spent the whole 4,096-token output limit on reasoning and returned no answer text: 3 of the last 4
-tool-using requests, each about 4,200 to 4,300 completion tokens with an empty response. Flux then showed the
-synthesized fallback, whose limitation text then blamed the tool-call budget, although those requests had made only 2 tool calls. The limitation now states the real cause (see [Answer behavior](#answer-behavior-scope-evidence-review-flags-and-fallbacks)).
-Reasoning tokens count against the output limit on the GPT-5 models too, hence 8192.
+Reasoning tokens count against the output limit. With a reasoning model and the default limit of 4,096 tokens, a turn
+after a governed tool call can spend the whole limit on reasoning and return no answer text; Flux then shows the
+synthesized fallback and states that cause (see [Answer behavior](#answer-behavior-scope-evidence-review-flags-and-fallbacks)).
+Raise `FLUX_AI_MAX_OUTPUT_TOKENS` to the gateway's cap for the model.
 
-**Gateway fix it depended on.** From 2026-09-07 the gateway put its per-model output caps in
-`litellm_params.max_output_tokens`, which LiteLLM forwards on chat completions and the upstream rejects. Every
-chat-completions call to the GPT models answered 400. hats-mvp `494261e` moved the caps to a pre-call hook that writes
-`max_tokens` on chat completions and `max_output_tokens` on the Responses API.
+The gateway must send its per-model output cap upstream as `max_tokens` on chat completions (and `max_output_tokens`
+only on the Responses API). An upstream that receives `max_output_tokens` on chat completions rejects the call with 400.
 
 Additional runtime settings (all in `api/config.py`):
 
@@ -334,8 +325,6 @@ The export surfaces in Flux, for reference:
 
 ## Answer behavior: scope, evidence, review flags, and fallbacks
 
-This section was added on 2026-09-12. That day a gpt-5-mini answer asked the user to confirm scope instead of calling a tool, and it rendered under "Flagged for review" without any policy problem.
-
 - **Default scope (system prompt rule 6).** A data question that names no scope uses the scope in the current Flux UI context (`filters`, `selectedResourceId`) when there is one. Otherwise it uses the whole estate over the most recent complete period. The answer states the assumed scope in one sentence and offers narrower scopes as follow-ups. Ask Flux asks a clarification question only when no safe default exists, for example "this VM" with nothing selected.
 - **Interpretation defaults (rule 6).** Ambiguous terms, thresholds, and presentation choices get a stated default instead of a question back to the user:
 
@@ -351,7 +340,7 @@ This section was added on 2026-09-12. That day a gpt-5-mini answer asked the use
   | The purchase plan | The primary right-sizing board, which `get_rightsizing_plan` always reads and names |
 
   The answer states each assumption in one sentence.
-- **Tool budget (since 2026-09-17).** The budget is `FLUX_AI_MAX_TOOL_CALLS` (12) for Fast and `FLUX_AI_MAX_TOOL_CALLS_DEEP` (24) for Deep analysis. Every governed tool result carries a trailer `{"toolBudget": {"used": n, "remaining": m}}`, and rule 9 tells the model to plan around it. When the next requested call(s) would exceed the budget, the work is never discarded: the requested calls are answered with `Tool budget exhausted: this call was not executed.` instead of being run, a system message (`Tool budget exhausted: answer now from the evidence gathered; state what was not checked as a limitation`) is appended, and one final model call without tools writes the answer. `performance.toolBudgetExhausted` is `true` and `performance.maxToolCalls` shows the budget used. Only if that forced call fails does the reply fall back to the synthesized list of governed results (no second repair call). `tool_limit` remains only for a single batch of calls larger than the whole budget.
+- **Tool budget.** The budget is `FLUX_AI_MAX_TOOL_CALLS` (12) for Fast and `FLUX_AI_MAX_TOOL_CALLS_DEEP` (24) for Deep analysis. Every governed tool result carries a trailer `{"toolBudget": {"used": n, "remaining": m}}`, and rule 9 tells the model to plan around it. When the next requested call(s) would exceed the budget, the work is never discarded: the requested calls are answered with `Tool budget exhausted: this call was not executed.` instead of being run, a system message (`Tool budget exhausted: answer now from the evidence gathered; state what was not checked as a limitation`) is appended, and one final model call without tools writes the answer. `performance.toolBudgetExhausted` is `true` and `performance.maxToolCalls` shows the budget used. Only if that forced call fails does the reply fall back to the synthesized list of governed results (no second repair call). `tool_limit` remains only for a single batch of calls larger than the whole budget.
 - **Answer-first retry.** A model turn can end without tool calls and ask the user something instead of answering. The orchestration then retries once, on the first turn or after tool calls, with a system message that begins `Answer-first retry:`. The message:
   - names the default scope;
   - asks for a default presentation and governed definitions;
@@ -362,7 +351,7 @@ This section was added on 2026-09-12. That day a gpt-5-mini answer asked the use
   - A typed data question retries when the answer text or a follow-up asks the user to confirm, choose, define, specify, or provide something.
   - A Flux-offered prompt (`suggested` or `follow-up`) retries on any question back to the user.
 
-  The retry never fires for board-name confirmations (rule 21), or for an unidentified single resource with nothing selected. It does not use up a tool turn, and a second question is accepted as the answer. `performance.answerFirstRetry` records it, and the performance drawer shows it. It replaced `performance.scopeDefaultRetry` and the `Default-scope retry:` prefix on 2026-09-12.
+  The retry never fires for board-name confirmations (rule 21), or for an unidentified single resource with nothing selected. It does not use up a tool turn, and a second question is accepted as the answer. `performance.answerFirstRetry` records it, and the performance drawer shows it.
 - **Prompt source.** The frontend sends `context.promptSource`:
   - `typed`, the default;
   - `suggested`, for a suggested question or a "Review with Flux" button;
@@ -390,7 +379,7 @@ This section was added on 2026-09-12. That day a gpt-5-mini answer asked the use
   - Readable prose is shown as plain text.
   - After governed tool calls, anything else becomes a list of what each governed tool returned, as counts and totals per tool. It gets `responseMode` `synthesized` and the quality flag `synthesized_fallback`, and it has no follow-ups.
 
-  The fleet telemetry table appears only for a fleet question whose `get_fleet_telemetry` results hold resources. Until 2026-09-12 every question got a fleet summary, including "0 resource(s)" for anomaly, cost, and policy questions, plus canned fleet follow-ups. The first limitation gives the number of tool calls and the real cause:
+  The fleet telemetry table appears only for a fleet question whose `get_fleet_telemetry` results hold resources; other questions get no fleet summary and no canned fleet follow-ups. The first limitation gives the number of tool calls and the real cause:
 
   | Condition | Stated cause |
   |---|---|
@@ -459,8 +448,8 @@ Every governed tool is a stub that serves synthetic data (eleven VMs, six of the
 The table also shows block counts, whether the answer-first retry fired, model and tool call counts, and prompt, completion, and reasoning tokens. `--prompt-source suggested` or `--prompt-source follow-up` sends every case the way the UI sends a clicked suggestion or follow-up chip. Every case makes real, billed model requests. The endpoint, key, and model come from the environment only:
 
 ```powershell
-$env:FLUX_OPENROUTER_BASE_URL = "https://dev-aiops-gw-westus3-ca.proudhill-3e9792a1.westus3.azurecontainerapps.io/v1"
-$env:FLUX_OPENROUTER_API_KEY = "<flux-intelligence gateway key>"
+$env:FLUX_OPENROUTER_BASE_URL = "https://<gateway-host>/v1"
+$env:FLUX_OPENROUTER_API_KEY = "<gateway key for Flux>"
 $env:FLUX_EVAL_MODEL = "gpt-5-mini"
 python -m scripts.ask_flux_eval                            # add --json for machine-readable results
 python -m scripts.ask_flux_eval --reasoning-effort low     # compare a generation setting

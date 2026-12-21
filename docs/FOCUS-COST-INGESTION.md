@@ -1,6 +1,5 @@
 # FOCUS cost ingestion
 
-Last reviewed: 2026-08-09
 Method: FOCUS v1.0 charge-level ingestion (`api/focus.py` + `api/jobs.py` focus-cost)
 Source precedence: FOCUS billed/effective/contracted/list → daily ledger → commitment optimizer hourly cube
 
@@ -22,20 +21,33 @@ Cost anomaly detection, fiscal forecasting, commitment optimization, virtual-tag
 showback, and Flux Intelligence all read the same FOCUS-derived evidence — the
 ingestion contract below is therefore load-bearing for every FinOps surface.
 
-## Production source
+## Configuration
 
-| Setting | Value |
+| Setting | Environment variable | Default |
+|---|---|---|
+| Enable ingestion | `FLUX_FOCUS_COST_ENABLED` | `true` |
+| Show FOCUS as a required source before any data exists | `FLUX_FOCUS_COST_REQUIRED` | `false` |
+| Storage account URL | `FLUX_FOCUS_STORAGE_ACCOUNT_URL` | set to the account the exports write to |
+| Container | `FLUX_FOCUS_STORAGE_CONTAINER` | `cost-management` |
+| Prefix | `FLUX_FOCUS_STORAGE_PREFIX` | `focus/` |
+| Manifests imported per run | `FLUX_FOCUS_MAX_MANIFESTS_PER_RUN` | `16` |
+| Local source folder (replaces Blob discovery) | `FLUX_FOCUS_LOCAL_PATH` | unset |
+
+| Aspect | Behaviour |
 |---|---|
-| Account | `https://stfluxexample.blob.core.windows.net` |
-| Container | `cost-management` (`FLUX_FOCUS_STORAGE_CONTAINER`) |
-| Prefix | `focus/` (`FLUX_FOCUS_STORAGE_PREFIX`) |
-| Authentication | FluxFinOps system-assigned managed identity (App Service → Blob) |
+| Authentication | The App Service managed identity (or the identity the Azure SDK credential chain resolves) reads the Blob |
 | Required role | Storage Blob Data Reader at the storage-account or container scope |
-| Schedule | Every six hours (WebJob `flux-focus-cost`) |
+| Schedule | Every six hours (WebJob `flux-focus-cost`, `0 0 */6 * * *`, singleton) |
 | API shape | `BlobServiceClient.list_blobs` + download; `focus_error_message()` maps 401/403 → actionable role hint |
 
+With `FLUX_FOCUS_COST_REQUIRED=false`, the `FocusCost` source stays hidden from
+source freshness until the first FOCUS data lands, so a deployment without
+exports does not carry a never-synced row.
+
 The worker only lists manifests (`*manifest.json`) and downloads previously ungoverned runs.
-Microsoft Cost Management remains responsible for the daily export schedule.
+Microsoft Cost Management remains responsible for the daily export schedule; the
+exports themselves are created once with `scripts/provision_focus_exports.ps1`
+(see FOCUS-COST-INGESTION-FAQ.md §2–3).
 `FLUX_FOCUS_LOCAL_PATH` overrides Blob discovery for local verification/backfill — same
 validation and transactional semantics in both paths.
 
@@ -111,24 +123,30 @@ python -m api.jobs focus-cost
 
 Local and Azure Blob imports use the same validation and database transaction.
 Source files are never committed; `in/cost-management/` is ignored.
-
-Backfill verification:
-
-```powershell
-# Dry-run: validate without writing
-python -m api.jobs focus-cost --dry-run
-
-# Force re-import of a period already present
-python -m api.jobs focus-cost --force
-```
+The command takes no further arguments. A manifest whose `runId` is already
+imported is skipped; a newer run for the same subscription and period supersedes it.
 
 Check health:
 
 ```
-GET /api/integrations/focus/status        — last import run, manifest counts, errors
+GET /api/overview                         — sourceFreshness, including the FocusCost source
+GET /api/operations/pipeline              — queue, publication and throttle state (admin)
+GET /api/reports/focus-analytics          — export coverage, version, and freshness lineage
 GET /api/reports/focus-cost?startDate=…   — charge-level evidence with manifest lineage
 GET /api/health                           — analyticsReadMode, last snapshot version
 ```
+
+`/api/reports/focus-cost` also accepts `endDate`, `currency`, `subscriptionId`,
+`serviceName`, `resourceId`, `chargeCategory`, `pricingCategory` and
+`commitmentDiscountType`.
+
+### Verifying a deployment
+
+1. Each subscription with an export shows `focus-daily` as Active in Cost Management → Exports, with a successful last run.
+2. Manifests and charge files appear under `<container>/<prefix><label>/` in the storage account.
+3. The latest `flux-focus-cost` run in `focus_import_runs` has outcome `success` and a non-zero `manifest_count`; a 401/403 error names the missing role.
+4. `GET /api/reports/focus-analytics` lists the expected subscriptions and billing periods.
+5. `GET /api/reports/focus-cost` for a covered period returns charges with manifest lineage, and its billed/effective totals match `focus_export_manifests`.
 
 ## Cost anomaly connection
 
@@ -158,13 +176,6 @@ therefore surfaces as "not fully covered" rather than as a cheaper month, the
 same way it surfaces as `warming_up` for anomalies. Month-to-date (`*M2DCost`)
 fields stay on `costs_current` and are unaffected by FOCUS coverage.
 
-## Operational notes
-
-- **Build:** `2.0.0` + `ca66a85` (`version.json` stamped by `.gitea/workflows/deploy.yml` → `settings.build_commit` → `GET /api/health` `commit`, `GET /api/session` `build`).
-- **Ports:** dev Flux `8765` (`FLUX_PORT`, `frontend/vite.config.ts` proxy, `playwright.config.ts` baseURL, `app.py`), Rill `8786` (`rill/rill.yaml`), prod `0.0.0.0:8000` (pipeline safety-net `FLUX_HOST`/`FLUX_PORT`).
-- **Pipeline safety-net** (`72bfcdd`): `.gitea/workflows/deploy.yml` reapplies `FLUX_HOST=0.0.0.0`, `FLUX_PORT=8000`, `WEBSITE_SKIP_RUNNING_KUDUAGENT=false`, `FLUX_AUTH_MODE=entra` on every deploy — a prior `GET`-vs-`POST /config/appsettings/list` wipe (2026-08-08) is self-healed.
-- **Snapshot mode:** web reads `focus_cost_current` from immutable snapshots when `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`; `focus_import_runs` stays operational so a snapshot restore never loses ingest outcomes.
-
 ## Effective savings rate (ESR)
 
 One definition, in `api/savings_rate.py`, backs the analytics canvas tile
@@ -183,7 +194,9 @@ coverage      = like-for-like SUM(EffectiveCost)
   Azure writes `ListCost = 0`, not an empty cell, on charges without a
   published list rate (reservation-covered usage, unused commitment hours,
   many CSP lines). "Has a list price" therefore means `> 0`, never
-  `IS NOT NULL`.
+  `IS NOT NULL`. A numerator such as `SUM(list_cost - effective_cost)` that
+  relies on NULL to skip unpriced charges would subtract the full effective
+  cost of every zero-ListCost row and drive the rate far below -100%.
 - **Usage only.** Commitment purchases carry billed and list cost but amortize
   their effective cost onto usage rows. Refunds, credits, adjustments and tax
   have no on-demand counterpart.
@@ -208,16 +221,11 @@ coverage      = like-for-like SUM(EffectiveCost)
   rule and guards through `guarded_savings_sql`: usage charges with both
   compared costs positive, `null` when the baseline is under 1, coverage under
   5%, or the cost exceeds 2x its baseline. An amount is therefore withheld
-  exactly when the rate over the same rows is; `total_savings` no longer shows
-  a dollar figure beside a withheld `effective_savings_rate`.
+  exactly when the rate over the same rows is; `total_savings` never shows
+  an amount beside a withheld `effective_savings_rate`.
 
-Regression (2026-09): the canvas showed "Effective savings rate -939.8%
-like-for-like · list on 9.3% of spend". Its numerator
-`SUM(list_cost - effective_cost)` relied on SQL NULL to skip unpriced
-charges, but zero-ListCost rows kept `-effective_cost` for the other 90.7% of
-spend. `tests/test_effective_savings_rate.py` reproduces the tile with
-synthetic rows: `1 - 10398/1000 = -939.8%` before the fix, and the
-like-for-like `1 - 967/1000 = 3.3%` after.
+`tests/test_effective_savings_rate.py` covers the like-for-like rule with
+synthetic rows that mix priced and zero-ListCost charges.
 
 ## Current limitations
 
@@ -228,4 +236,4 @@ like-for-like `1 - 967/1000 = 3.3%` after.
 - Contracted-price reporting remains unavailable where CSP exports omit usable
   contracted/list price evidence.
 - Historical charge rows are re-evaluated through current inventory + current virtual-tag
-  rules — point-in-time monthly allocation journals are not yet materialized (see
+  rules — point-in-time monthly allocation journals are not yet materialized.

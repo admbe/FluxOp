@@ -1,16 +1,16 @@
 # Development lab loop
 
 A change reaches a verdict on the normal path only after a branch push, a pull request and a
-`Flux CI / build` run (one job at a time, about 25 minutes). This page describes a shorter loop that
+`Flux CI / build` run (one job at a time, tens of minutes). This page describes a shorter loop that
 runs before that path: Tilt keeps Flux running in a Kubernetes namespace on a lab cluster, on
 synthetic data, and copies every saved file into the running pod. It does not change the release
-path. Production is still built, tested and deployed only by `.gitea/workflows/ci.yml` and
+path: production is still built, tested and deployed only by the CI and deploy pipeline.
 
 | Loop | Where | Turnaround | Answers |
 | --- | --- | --- | --- |
 | Local | Workstation (`python app.py`, `npm run dev`; README "Development mode") | Seconds | UI behaviour against whatever local database you have |
-| Lab | Namespace `flux-lab` on the lab cluster, driven by Tilt | About 3.4 s from saving an `api/` file to the restarted API; about 0.6 s from saving a `frontend/` file to the updated page | Does this source boot, render on a representative estate, and pass the Python suite, lint and build in the CI toolchain |
-| CI | Gitea `Flux CI / build` | About 25 min | The merge gate |
+| Lab | Namespace `flux-lab` on the lab cluster, driven by Tilt | A few seconds from saving an `api/` file to the restarted API; under a second from saving a `frontend/` file to the updated page | Does this source boot, render on a representative estate, and pass the Python suite, lint and build in the CI toolchain |
+| CI | Gitea `Flux CI / build` | Tens of minutes | The merge gate |
 
 ## What runs
 
@@ -45,16 +45,13 @@ tilt down                                                # removes the lab objec
 ```
 
 - **Backend.** A save under the checkout is copied into the `api` container; `uvicorn --reload`
-  restarts the server only for changes under `api/`. Measured 2026-10-17 (four saves of
-  `api/main.py`, change visible at `/api/health`): 3.2 to 3.5 s.
+  restarts the server only for changes under `api/`, typically within a few seconds.
 - **Frontend.** A save under `frontend/` is copied into the `web` container and Vite pushes the module
-  to the open page without a reload. Measured 2026-10-17 (a heading in `OverviewPage.tsx`, from save to
-  the DOM change in the browser): 0.57 and 0.62 s.
+  to the open page without a reload, typically in under a second.
 - **Image rebuilds.** A change to `requirements*.txt`, `constraints.txt`, `frontend/package*.json` or a
-  lab Dockerfile rebuilds that image, pushes it and replaces the pod. Measured 2026-10-17 for a
-  `requirements-dev.txt` change: 52 s from save to a ready pod (28 s build with the pip layer
-  invalidated, 7 s push, then the seed and startup). The first `tilt up` on a cold Docker cache adds
-  the base images and the full `pip install`/`npm ci`.
+  lab Dockerfile rebuilds that image, pushes it and replaces the pod (build, push, then the seed and
+  startup; under a minute for a dependency change with a warm cache). The first `tilt up` on a cold
+  Docker cache adds the base images and the full `pip install`/`npm ci`.
 - **Fresh data.** The database lives in the pod's `emptyDir`; any pod replacement (an image rebuild,
   `kubectl delete pod`) reseeds it in about 10 s.
 
@@ -64,12 +61,12 @@ Manual resources in the Tilt UI (or `tilt trigger <name> --port 10352`). They ru
 synced into the pod, with the image's interpreters and locked dependencies. The Python checks unset
 the pod's `FLUX_*` settings first, so tests see the environment CI gives them.
 
-| Resource | Runs | Measured 2026-10-17 |
-| --- | --- | --- |
-| `lab-pytest` | `python -m pytest -q <paths>`; default `tests/test_lab_seed.py tests/test_api_integration.py tests/test_config_operational_guard.py` | 47 passed, 2 skipped, 11 s (17 s with exec) |
-| `lab-tests-full` | CI's Python gate: a throwaway PostgreSQL 16 from `scripts/ci_postgres.py`, then `scripts/run_tests_parallel.py --workers 4` | 1,903 tests (125 modules, 6 PostgreSQL-backed) in about 8.3 min; API container peaked at about 0.85 GiB |
-| `lab-web-lint` | `npm run lint` (`tsc -b` and eslint) | 20 s |
-| `lab-web-build` | `npm run build` (`tsc -b && vite build`, the frontend CI gate) | 34 s; web container peaked at about 1 GiB |
+| Resource | Runs |
+| --- | --- |
+| `lab-pytest` | `python -m pytest -q <paths>`; default `tests/test_lab_seed.py tests/test_api_integration.py tests/test_config_operational_guard.py` |
+| `lab-tests-full` | CI's Python gate: a throwaway PostgreSQL 16 from `scripts/ci_postgres.py`, then `scripts/run_tests_parallel.py --workers 4`. The heaviest check; it fits inside the API container's memory limit |
+| `lab-web-lint` | `npm run lint` (`tsc -b` and eslint) |
+| `lab-web-build` | `npm run build` (`tsc -b && vite build`, the frontend CI gate); fits inside the web container's memory limit |
 
 Not in the lab: the Playwright end-to-end and accessibility suites (`npm run test:e2e`), which need
 browser binaries the web image does not carry. Run them locally.
@@ -90,8 +87,8 @@ browser binaries the web image does not carry. Run them locally.
   Management, the Cost Details backfill, AVD, the FinOps Toolkit download, Ask Flux AI and `/mcp` are
   disabled by their settings; every outbound endpoint Flux reads from the environment (ARM, retail
   prices, FOCUS storage, wiki, ServiceNow, model providers) points at a closed loopback port. The
-  `flux-lab-isolated` NetworkPolicy denies all ingress and egress (verified: DNS, public and LAN
-  requests from the pod fail).
+  `flux-lab-isolated` NetworkPolicy denies all ingress and egress, so DNS, public and LAN requests
+  from the pod fail.
 - **Mock sign-in.** `FLUX_AUTH_MODE=mock` with `FLUX_ALLOW_MOCK_AUTH=true` signs every request in as
   "Lab Administrator". The production guard is unaffected: mock auth fails closed whenever
   `WEBSITE_SITE_NAME` is set, and the seed refuses to run there.

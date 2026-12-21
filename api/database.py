@@ -3014,10 +3014,10 @@ class FluxDatabase(
                 -- month-to-date exports share a period_start and grow
                 -- period_end by a day each run; partitioning on the exact
                 -- (start, end) pair kept every cumulative window "current"
-                -- and over-counted July 2026 2.6x ($594,610 vs Cost
-                -- Management's $229,310). Partitioning on the month and
-                -- preferring the widest window then the newest import
-                -- reproduces Cost Management within $23 on the same data.
+                -- and over-counted a month several times over against Cost
+                -- Management. Partitioning on the month and preferring the
+                -- widest window then the newest import reproduces Cost
+                -- Management to within rounding on the same data.
                 CREATE OR REPLACE VIEW focus_manifests_current AS
                 SELECT * EXCLUDE (rank)
                 FROM (
@@ -11066,8 +11066,8 @@ class FluxDatabase(
             # the finalized horizon (maximum_date minus the latency window),
             # inverting the period: start 08-01 with end clamped to 07-30
             # returned 0 totals for both periods and a negative period length
-            # that placed the "previous" window in the future (seen live
-            # 2026-08-01, "0 USD vs 0 USD" month-over-month). Flux reporting
+            # that placed the "previous" window in the future (a zero versus
+            # zero month-over-month on the first of the month). Flux reporting
             # is uniformly as-of the finalized horizon (the standard 24-48h
             # billing delay), so the default never serves unfinalized days:
             # the period is reported honestly empty with the as-of date, and
@@ -14736,8 +14736,7 @@ __AVD_OPPORTUNITIES__
             -- term and lookback window, and one savings-plan recommendation
             -- per term and lookback. They are alternatives for the same
             -- on-demand spend, so summing them counted each subscription's
-            -- commitment saving up to six times (2026-09-22: $147k of a
-            -- $181k monthly total). One alternative per SKU counts, and per
+            -- commitment saving up to six times. One alternative per SKU counts, and per
             -- subscription either the reservations or the savings plan
             -- counts, whichever is larger. The rows stay visible.
             opportunity_commitment AS (

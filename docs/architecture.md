@@ -2,15 +2,15 @@
 
 Flux v2 is intentionally narrow: collect Azure inventory, persist it as an analytical history, and turn available signals into a useful dashboard and explainable opportunities.
 
-> **Version 2.0.0.** Every deploy (`.gitea/workflows/deploy.yml`) stamps `frontend/dist/version.json` and root `version.json` from `GITHUB_SHA`; `api/config.py: _resolve_build_commit()` resolves `settings.build_commit` from the stamped file, then env fallback, then `git rev-parse`; `api/main.py` exposes `commit` on `GET /api/health` and `build: {version, commit}` plus `dataCurrency` on `GET /api/session`. The React `Shell` renders the short commit as a header chip (`app-version-chip`, click-to-copy) and a footer `v2.0.0 · <shortCommit>` badge.
+> **Version 2.0.0.** Every deploy stamps `frontend/dist/version.json` and root `version.json` from the build commit (`GITHUB_SHA`); `api/config.py: _resolve_build_commit()` resolves `settings.build_commit` from the stamped file, then env fallback, then `git rev-parse`; `api/main.py` exposes `commit` on `GET /api/health` and `build: {version, commit}` plus `dataCurrency` on `GET /api/session`. The React `Shell` renders the short commit as a header chip (`app-version-chip`, click-to-copy) and a footer `v2.0.0 · <shortCommit>` badge.
 
 ```mermaid
 flowchart TB
-    subgraph Build["Version / build contract — 60d6a54 · 2.0.0"]
-        Pipeline[".gitea/workflows/deploy.yml<br/>Stamp version.json from GITHUB_SHA"] --> Dist["frontend/dist/version.json + version.json<br/>{version, commit, shortCommit, buildTime}"]
+    subgraph Build["Version / build contract — 2.0.0"]
+        Pipeline["Deploy pipeline<br/>Stamp version.json from GITHUB_SHA"] --> Dist["frontend/dist/version.json + version.json<br/>{version, commit, shortCommit, buildTime}"]
         Dist --> Cfg["api/config.py _resolve_build_commit()<br/>settings.build_commit / build_version"]
         Cfg --> Health["api/main.py<br/>GET /api/health commit<br/>GET /api/session build + dataCurrency"]
-        Health --> Shell["Shell header chip + footer<br/>v2.0.0 · 60d6a54 click-to-copy"]
+        Health --> Shell["Shell header chip + footer<br/>v2.0.0 · shortCommit click-to-copy"]
     end
 
     User["Microsoft Entra user"] --> EasyAuth["App Service Easy Auth"]
@@ -25,7 +25,7 @@ flowchart TB
     end
 
     subgraph Analytical["DuckDB analytical plane"]
-        Writer["Singleton DuckDB analytics writer<br/>OperationalStore.duckdb_writer_lease()<br/>+ analytics_writer registry"] --> Mutable[("Mutable DuckDB<br/>/home/data/flux.duckdb<br/>duckdb==1.4.5 exact-pinned")]
+        Writer["Singleton DuckDB analytics writer<br/>OperationalStore.duckdb_writer_lease()<br/>+ analytics_writer registry"] --> Mutable[("Mutable DuckDB<br/>FLUX_DUCKDB_PATH<br/>duckdb==1.4.5 exact-pinned")]
         Mutable -->|"checkpoint → candidate<br/>validate → checksum → manifest"| Publisher["SnapshotPublisher<br/>Blob or local snapshot storage"]
         Publisher --> Blob[("Private Blob storage<br/>versioned immutable snapshots")]
         Blob -->|"download · checksum · smoke-test<br/>AnalyticsSnapshotManager swap"| SnapA[("API instance A<br/>local read-only snapshot")]
@@ -63,20 +63,20 @@ flowchart TB
 3. **Enrichment is additive:** cost, utilization, opportunity, source, and savings fields are nullable. Providers can populate them independently without changing resource identity.
 4. **Explain findings:** Advisor and Flux Intelligence findings carry source, type, evidence, confidence, and a human-readable reason. A resource may have multiple findings.
 5. **Keep the UI modular:** Overview, Inventory, Opportunities, and Integrations are lazy-loaded React pages.
-6. **Keep planes explicit:** PostgreSQL owns the **operational plane** — configuration, synchronization queues, worker leases, checkpoint/retry/throttle state, publication metadata, transcripts, and reviews — factored into domain mixins `api/virtual_tags_store.py`, `api/cost_history_store.py`, `api/rightsizing_store.py`, `api/telemetry_store.py` behind the `FluxDatabase` facade. DuckDB owns the **analytical plane** — append-only snapshots, current-state projections, cost/FOCUS/telemetry evidence, anomaly/valuation/drift, and governed reports. Blob-distributed **immutable snapshots** bridge the planes (`SnapshotPublisher` → `AnalyticsSnapshotManager`); `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot` makes the web lock-free, `direct` is the legacy lease-guarded fallback. **Two-plane invariant (enforced in code, #34):** the mutable DuckDB file (`/home/data/flux.duckdb` in prod) is **never opened for writing without the OperationalStore advisory lease** (`pg_try_advisory_lock(hashtext('flux-duckdb-writer'))` via `FluxDatabase.writer_lease()` / `OperationalStore.duckdb_writer_lease()`). The web in `snapshot` mode never opens the mutable file at all — it serves analytical reads from an immutable local copy. In `direct` mode (dev) every open still takes the file lock plus the advisory lock. `FluxDatabase.connect(read_only=False)` and any future mutable path must be wrapped in `writer_lease()`; `api/database.py: connect()` takes the lease itself when a prod mutable open lacks it and reports the call site once per process at INFO (`... from api/<file>:<line> <function>`; it was a WARNING on every open until 2026-10-17, ~15,000 lines a week); a future hard assert will fail the request. See `FluxDatabase._writer_lease_depth` and `docs/FLUXFINOPS-POSTGRES-DUCKDB-INTERIM-MIGRATION-PLAN.md` §12-13.
+6. **Keep planes explicit:** PostgreSQL owns the **operational plane** — configuration, synchronization queues, worker leases, checkpoint/retry/throttle state, publication metadata, transcripts, and reviews — factored into domain mixins `api/virtual_tags_store.py`, `api/cost_history_store.py`, `api/rightsizing_store.py`, `api/telemetry_store.py` behind the `FluxDatabase` facade. DuckDB owns the **analytical plane** — append-only snapshots, current-state projections, cost/FOCUS/telemetry evidence, anomaly/valuation/drift, and governed reports. Blob-distributed **immutable snapshots** bridge the planes (`SnapshotPublisher` → `AnalyticsSnapshotManager`); `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot` makes the web lock-free, `direct` is the legacy lease-guarded fallback. **Two-plane invariant (enforced in code):** the mutable DuckDB file (`FLUX_DUCKDB_PATH`; `/home/data/flux.duckdb` on App Service) is **never opened for writing without the OperationalStore advisory lease** (`pg_try_advisory_lock(hashtext('flux-duckdb-writer'))` via `FluxDatabase.writer_lease()` / `OperationalStore.duckdb_writer_lease()`). The web in `snapshot` mode never opens the mutable file at all — it serves analytical reads from an immutable local copy. In `direct` mode (dev) every open still takes the file lock plus the advisory lock. `FluxDatabase.connect(read_only=False)` and any future mutable path must be wrapped in `writer_lease()`; `api/database.py: connect()` takes the lease itself when a production mutable open lacks it and reports the call site once per process at INFO (`... from api/<file>:<line> <function>`); a future hard assert will fail the request. See `FluxDatabase._writer_lease_depth` and `docs/postgres-duckdb-migration-inventory.md` §1.2-1.3.
 7. **Make version identity explicit:** every artifact is stamped, resolvable, and surfaceable (`version.json` → `settings.build_commit`/`build_version` → `/api/health` + `/api/session` → Shell chip + footer). No invisible deploys.
 
 ## Active components
 
 ### React client
 
-The Vite/TypeScript client is in `frontend/`. It owns presentation and calls the same-origin `/api` contract. Recharts renders dashboard visualizations; **Explore Native** (`frontend/src/explore/ExploreNativePage.tsx`, `CanvasPage.tsx`, `SqlConsolePage.tsx`, `registry.ts` 60 dashboards, `useSemanticQuery` + `FluxBot` + `chartTheme.ts`) is native over `POST /api/semantic/query` (no iframes, Rill stays dev-only on `8786`). There is no browser persistence or business logic. Deployed version identity is always visible: the header `app-version-chip` (`session.build.commit`, click-to-copy) and footer `v2.0.0 · 60d6a54` badge are sourced from `settings.build_commit` (`GET /api/session` `build` + `GET /api/health` `commit`).
+The Vite/TypeScript client is in `frontend/`. It owns presentation and calls the same-origin `/api` contract. Recharts renders dashboard visualizations; **Explore Native** (`frontend/src/explore/ExploreNativePage.tsx`, `CanvasPage.tsx`, `SqlConsolePage.tsx`, `registry.ts` 60 dashboards, `useSemanticQuery` + `FluxBot` + `chartTheme.ts`) is native over `POST /api/semantic/query` (no iframes, Rill stays dev-only on `8786`). There is no browser persistence or business logic. Deployed version identity is always visible: the header `app-version-chip` (`session.build.commit`, click-to-copy) and footer `v2.0.0 · <shortCommit>` badge are sourced from `settings.build_commit` (`GET /api/session` `build` + `GET /api/health` `commit`).
 
 ### FastAPI
 
-The Python API is in `api/`. It exposes session, health, overview, inventory, opportunity, and Azure integration routes. App Service validates the end-user token; Flux decodes the injected principal claims and applies reader/admin authorization. The API persists interactive sync requests and returns immediately; it does not own the production collection process. In the two-plane architecture the API's **operational reads** (integration config, sync state, health, publication pointer) hit **PostgreSQL** (`OperationalStore`, pooled `pg8000`, `FLUX_OPERATIONAL_DATABASE_ENABLED=true` in prod), while **analytical reads** (overview, inventory, opportunities, reports) hit a **local immutable DuckDB snapshot** via `AnalyticsSnapshotManager` (`FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`). The snapshot path is lock-free; the legacy `direct` mode keeps the cross-process `writer.lock` lease for dev/local.
+The Python API is in `api/`. It exposes session, health, overview, inventory, opportunity, and Azure integration routes. App Service validates the end-user token; Flux decodes the injected principal claims and applies reader/admin authorization. The API persists interactive sync requests and returns immediately; it does not own the production collection process. In the two-plane architecture the API's **operational reads** (integration config, sync state, health, publication pointer) hit **PostgreSQL** (`OperationalStore`, pooled `pg8000`, `FLUX_OPERATIONAL_DATABASE_ENABLED=true` in production), while **analytical reads** (overview, inventory, opportunities, reports) hit a **local immutable DuckDB snapshot** via `AnalyticsSnapshotManager` (`FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`). The snapshot path is lock-free; the legacy `direct` mode keeps the cross-process `writer.lock` lease for dev/local.
 
-**Local dev port is `8765`** (`FLUX_PORT` default, `frontend/vite.config.ts` proxy, `playwright.config.ts` baseURL, `start-flux.ps1 -Port 8765`, `app.py` via `settings.port`). Production binds `0.0.0.0:8000` (`.gitea/workflows/deploy.yml` safety-net: `FLUX_HOST=0.0.0.0 FLUX_PORT=8000`). The optional **Rill** semantic layer (`rill/` project, `rill/rill.yaml`, connector `duckdb`) runs separately on **`8786`** in dev; it is a read-only analytical explore, not a production dependency.
+**Local dev port is `8765`** (`FLUX_PORT` default, `frontend/vite.config.ts` proxy, `playwright.config.ts` baseURL, `start-flux.ps1 -Port 8765`, `app.py` via `settings.port`). On App Service, Flux binds `0.0.0.0:8000` (`FLUX_HOST=0.0.0.0 FLUX_PORT=8000`, reapplied by the deploy pipeline). The optional **Rill** semantic layer (`rill/` project, `rill/rill.yaml`, connector `duckdb`) runs separately on **`8786`** in dev; it is a read-only analytical explore, not a production dependency.
 
 ### Durable synchronization worker
 
@@ -141,8 +141,8 @@ DuckDB stores:
   tables, and the semantic views only where they are missing
   (`CREATE ... IF NOT EXISTS`), so a database that has never synchronized
   still answers the overview and the semantic catalog; it never issues
-  `CREATE OR REPLACE TABLE` over the snapshot history, which segfaults DuckDB
-  1.4.5 on close against the multi-gigabyte production file;
+  `CREATE OR REPLACE TABLE` over the snapshot history, which can crash DuckDB
+  1.4.5 on close against a large database file;
 - versioned multi-finding rule observations rather than one opportunity column per resource;
 - persisted, method-versioned opportunity confidence derived from finding history, source corroboration, freshness, and coverage-aware telemetry evidence;
 - persisted, method-versioned opportunity valuation using Advisor estimates or explicitly eligible full-retirement findings projected from resource-level amortized cost;
@@ -155,33 +155,43 @@ DuckDB stores:
   and upstream attribution for adapted rules.
 
 The DuckDB version is **exact-pinned** (`duckdb==1.4.5` in `requirements.txt`)
-to prevent consecutive deploys from resolving to different patch builds.
-A floating range (`>=1.3,<1.5`) caused five corruption incidents in five days
-when different engine builds wrote and checkpointed the same on-disk file.
+so consecutive deploys cannot resolve to different patch builds. Different
+engine builds writing and checkpointing the same on-disk file corrupt it; a
+floating version range allows exactly that.
 
-**Dev vs prod databases and file contention:**
+**Database file and contention.** The mutable database lives at
+`FLUX_DUCKDB_PATH` (default `data/flux.duckdb` in the repository; on App Service
+`/home/data/flux.duckdb`, outside `wwwroot`, with `WEBSITE_RUN_FROM_PACKAGE=1`
+so deploys mount the package read-only instead of rsyncing over open files).
+`<database>.writer.lock` next to the file guards the singleton write lease, and
+`<database>.wal` appears while there are uncheckpointed writes. Run `CHECKPOINT`
+under the writer lease before copying or backing up the file; a copy taken while
+the WAL is dirty is truncated or inconsistent and should be discarded.
 
-| Scope | Path / host | Size (observed 2026-08-08) | Notes |
-|---|---|---|---|
-| Dev (dev host host) | `data/flux.duckdb` on dev host (`192.0.2.10`) | ~22 MB | Local analytical store; `data/flux.duckdb.writer.lock` guards the singleton write lease; `*.wal` appears transiently and must be `CHECKPOINT`'d before copy/backup |
-| Prod snapshot exported to dev host | `~/flux-prod-20260808.duckdb` (symlinked from `data/flux-prod.duckdb`) | ~9.4 GB on prod host 185 (`flux.example.com` maps to `192.0.2.10` only inside the Contoso VPN/prod subnet; no public `flux.example.com` in this workspace) | Full estate; copied under writer lease + `CHECKPOINT`; do not `cp` while WAL is dirty |
+DuckDB is **single-writer**: any concurrent Rill (port `8786`) or second Flux
+process that opens the same file, even read-only, blocks on `writer.lock` / WAL.
+Point Rill and ad-hoc tools at a published snapshot or a checkpointed copy, not
+at the live mutable file. In production the runners are App Service WebJobs
+(continuous `flux-sync-worker`, triggered `flux-cost-history` and the other jobs
+under `App_Data/jobs/`); locally, run `python app.py` or `start-flux.ps1` in the
+foreground.
 
-DuckDB is **single-writer**: any concurrent `Rill` (port `8786`) or second Flux process that opens the same file read-only will block on `writer.lock` / WAL. In dev this surfaces as 22 MB vs an expected 9.4 GB mismatch after an interrupted Rill import — recovery is `CHECKPOINT` then copy, or discard the truncated file. Production persistence lives at `/home/data/flux.duckdb` on App Service (`FLUX_DUCKDB_PATH`), not inside `wwwroot`; `WEBSITE_RUN_FROM_PACKAGE=1` avoids rsync contention.
+### Scheduled-job operations
 
-Dev systemd (dev host): the desktop dev instance is managed by `flux.service` on `185` only when the developer runs it there; typical dev host dev is `python app.py` or `start-flux.ps1` foreground, not systemd. Production runners are **Azure App Service WebJobs** (continuous `flux-sync-worker`, triggered `flux-cost-history`, etc.), not `flux.service`.
+The mutable database sits on persistent shared storage (the App Service `/home`
+share); the container's own filesystem (`/tmp`) holds instance-local copies such
+as the web's snapshot cache (`FLUX_SNAPSHOT_CACHE_DIRECTORY`). The rules below
+keep jobs and publications working when either volume is tight or a publication
+is bad.
 
-### Scheduled-job operations (2026-09-13 hardening)
-
-Production on 2026-09-13: the mutable database is 23.6 GB on the 500 GB `/home` share; the container's own filesystem (`/tmp`, 108 GB) also holds the web's snapshot cache (`FLUX_SNAPSHOT_CACHE_DIRECTORY=/tmp/flux-snapshots`). Five behaviours follow from that.
-
-- **Snapshot staging chooses a volume with room.** `SnapshotPublisher.publish` (`api/analytics_snapshot.py: choose_staging_directory`) stages the checkpointed candidate copy in the first directory with free space >= 1.2 x (database + WAL) by `shutil.disk_usage`: `FLUX_SNAPSHOT_STAGING_DIRECTORY` when set, else the system temp directory (`/tmp`), else `.snapshot-staging` next to the database file (the `/home` share). Stale `flux-snapshot-*` directories left by crashed runs (no live `owner.pid`) are removed from each candidate first. The chosen directory and its free space are logged at WARNING (visible in the WebJob log); no candidate with room raises `SnapshotStagingError`, which `_with_publication` reports as exit 3. Before this, `tempfile.TemporaryDirectory()` always used `/tmp` and the disk tiering job's publication died with ENOSPC mid-copy.
+- **Snapshot staging chooses a volume with room.** `SnapshotPublisher.publish` (`api/analytics_snapshot.py: choose_staging_directory`) stages the checkpointed candidate copy in the first directory with free space >= 1.2 x (database + WAL) by `shutil.disk_usage`: `FLUX_SNAPSHOT_STAGING_DIRECTORY` when set, else the system temp directory (`/tmp`), else `.snapshot-staging` next to the database file (the `/home` share). Stale `flux-snapshot-*` directories left by crashed runs (no live `owner.pid`) are removed from each candidate first. The chosen directory and its free space are logged at WARNING (visible in the WebJob log); no candidate with room raises `SnapshotStagingError`, which `_with_publication` reports as exit 3.
 - **The web's snapshot cache holds at most two files.** `AnalyticsSnapshotManager` prunes every cached `flux-analytics-*.duckdb` except the active one before it starts a download and again after a swap, and a download that fails validation is deleted and its version skipped until a newer one is approved (rather than kept on disk and re-validated every refresh tick).
-- **One bad publication never empties the read path.** On 2026-09-13 version 431 failed its sha256 check on every web instance; the web kept serving its cached 430 until a deploy started containers with an empty cache, and those served nothing for 35 minutes although 430 was still in storage. `AnalyticsSnapshotManager.refresh_once` now walks `database.approved_analytics_publications(limit=5)` newest-first and adopts the newest version that downloads, matches its recorded size and checksum, and validates. A copy whose size differs from `file_size_bytes` (truncated download) or whose checksum differs is deleted and downloaded once more; a second failure, or a validation failure, marks the version unservable for the life of the instance (ERROR log naming version and reason, then the next older approved version is tried) and calls `database.record_analytics_publication_observation(version, "unservable", reason)`, which increments `analytics_publications.unservable_count` and writes the reason into `message` while the row stays `approved` for the audit trail. A superseded unservable version is never retried. `prune_analytics_publications` always retains the newest version with `unservable_count = 0` (what every instance is serving while newer ones are flagged) in addition to the retention window. The `flux-alerts` SLO `unservable_snapshot` breaches (value 1) while the newest approved publication carries an unservable flag, so the fallback is loud, not silent.
+- **One bad publication never empties the read path.** `AnalyticsSnapshotManager.refresh_once` walks `database.approved_analytics_publications(limit=5)` newest-first and adopts the newest version that downloads, matches its recorded size and checksum, and validates, so an instance that starts with an empty cache still serves an older good version when the newest one is bad. A copy whose size differs from `file_size_bytes` (truncated download) or whose checksum differs is deleted and downloaded once more; a second failure, or a validation failure, marks the version unservable for the life of the instance (ERROR log naming version and reason, then the next older approved version is tried) and calls `database.record_analytics_publication_observation(version, "unservable", reason)`, which increments `analytics_publications.unservable_count` and writes the reason into `message` while the row stays `approved` for the audit trail. A superseded unservable version is never retried. `prune_analytics_publications` always retains the newest version with `unservable_count = 0` (what every instance is serving while newer ones are flagged) in addition to the retention window. The `flux-alerts` SLO `unservable_snapshot` breaches (value 1) while the newest approved publication carries an unservable flag, so the fallback is loud, not silent.
 - **Uploads are verified before they are approved.** `SnapshotPublisher.publish` uploads the candidate with `sha256` and `size` metadata on the object, reads the object's properties back (`BlobSnapshotStorage.get_properties` / `LocalSnapshotStorage.get_properties`, which mirrors metadata in a `.<name>.metadata.json` sidecar), and compares size and sha256 with the local candidate. On a mismatch the object is deleted, the publication is recorded as `rejected` with the reason under the allocated version number, and no approved row is written, so readers never see it.
-- **One publication at a time.** `SnapshotPublisher.publish` holds the cross-process singleton lease `analytics-snapshot-publish` (`database.singleton_lease`: a PostgreSQL session advisory lock in production, so it spans processes and App Service instances and dies with a crashed holder) across allocate-version → stage → upload → verify → record → prune; the writer lease is still taken only for checkpoint + copy. The likely cause of the 431 mismatch: three publishers exist (snapshot job, sync worker after each synchronization, disk tiering job), `next_analytics_publication_version()` was `max+1` outside any lock, and `upload_blob(overwrite=False)` only enforces `If-None-Match` at the final commit while the SDK's block ids derive from the chunk offset — two uploaders to the same name write into one uncommitted block list and the first commit publishes a mixed blob under its own checksum. A publisher that cannot get the lease within `lease_wait_seconds` (120 s; polled every 5 s) returns `{"status": "coalesced", "message": "publication lease held elsewhere"}` and logs at WARNING; the job exits 0 because the publication in progress supersedes it.
-- **Jobs wait for the writer lease.** `FluxDatabase.writer_lease()` defaults to `writer_lease_wait_seconds` (constructor argument): 0 for the web (fail fast, 503) and `FLUX_WRITER_LEASE_WAIT_SECONDS` (default 300) for `api/jobs.py` and every WebJob built on its `database`. A job that still cannot get the lease exits with `EXIT_RETRY_NEXT_RUN` (= `EXIT_PARTIAL`, 2 -- the an optional feature "ran, stored nothing, figures left unchanged" class), publishes no snapshot, and prints the real wait plus the holder: `OperationalStore` names each session `FluxFinOps/<WEBJOBS_NAME>` and, on timeout, looks up the advisory lock's holder in `pg_locks` / `pg_stat_activity` (`WriterLeaseTimeout.holder`). The FOCUS import records such a run as `skipped`, not `failed`. Before this every `writer_lease()` call used the 0 s default and the FOCUS import failed with "held elsewhere for 0.0s". The holder side is logged too: a hold longer than 60 s logs `advisory lock held for <s> by FluxFinOps/<job> in api/<file>:<line> <function>` on release (customDimensions `held`, `holder`, `frame` in Application Insights), so a lease-busy exit can be traced to the code that held the lease. Large writes made while the lease is held go through `_bulk_insert` (`api/database.py`): all rows as one JSON parameter unpacked by `from_json` against the table's column types, instead of `executemany`, which runs the INSERT once per row (~26 ms a row on production: the 7,644-row opportunity valuation held the lease for 201 s on 2026-10-17; the same write takes about 2 s now). Values JSON cannot carry exactly fall back to `executemany`.
+- **One publication at a time.** Three publishers exist (the snapshot job, the sync worker after each synchronization, and the disk tiering job). `SnapshotPublisher.publish` holds the cross-process singleton lease `analytics-snapshot-publish` (`database.singleton_lease`: a PostgreSQL session advisory lock in production, so it spans processes and App Service instances and dies with a crashed holder) across allocate-version → stage → upload → verify → record → prune; the writer lease is still taken only for checkpoint + copy. Without it, two publishers can allocate the same version (`next_analytics_publication_version()` is `max+1`), and two concurrent Blob uploads to the same name can write into one uncommitted block list (`upload_blob(overwrite=False)` enforces `If-None-Match` only at the final commit, and the SDK's block ids derive from the chunk offset), so the first commit publishes a mixed blob under its own checksum. A publisher that cannot get the lease within `lease_wait_seconds` (120 s; polled every 5 s) returns `{"status": "coalesced", "message": "publication lease held elsewhere"}` and logs at WARNING; the job exits 0 because the publication in progress supersedes it.
+- **Jobs wait for the writer lease.** `FluxDatabase.writer_lease()` defaults to `writer_lease_wait_seconds` (constructor argument): 0 for the web (fail fast, 503) and `FLUX_WRITER_LEASE_WAIT_SECONDS` (default 300) for `api/jobs.py` and every WebJob built on its `database`. A job that still cannot get the lease exits with `EXIT_RETRY_NEXT_RUN` (= `EXIT_PARTIAL`, 2 -- "ran, stored nothing, figures left unchanged"), publishes no snapshot, and prints the real wait plus the holder: `OperationalStore` names each session `FluxFinOps/<WEBJOBS_NAME>` and, on timeout, looks up the advisory lock's holder in `pg_locks` / `pg_stat_activity` (`WriterLeaseTimeout.holder`). The FOCUS import records such a run as `skipped`, not `failed`. The holder side is logged too: a hold longer than 60 s logs `advisory lock held for <s> by FluxFinOps/<job> in api/<file>:<line> <function>` on release (customDimensions `held`, `holder`, `frame` in Application Insights), so a lease-busy exit can be traced to the code that held the lease. Large writes made while the lease is held go through `_bulk_insert` (`api/database.py`): all rows as one JSON parameter unpacked by `from_json` against the table's column types, instead of `executemany`, which runs the INSERT once per row and holds the lease proportionally longer. Values JSON cannot carry exactly fall back to `executemany`.
 - **Disk tiering writes take the lease.** See `docs/DISK-TIERING.md` "Writes": lease per store call, never across metric HTTP calls.
-- **Dropped idle PostgreSQL connections are counted, not warned.** Azure PostgreSQL drops idle pooled sessions between job runs; `OperationalStore` now logs the first such drop per pool at DEBUG without a traceback, counts the rest (`pool_metrics()["droppedIdle"]`, in `/api/operations/health`), keeps WARNING for unexpected exception types only, and skips the `SELECT 1` ping for connections that went idle less than 30 s ago.
+- **Dropped idle PostgreSQL connections are counted, not warned.** Azure PostgreSQL drops idle pooled sessions between job runs; `OperationalStore` logs the first such drop per pool at DEBUG without a traceback, counts the rest (`pool_metrics()["droppedIdle"]`, in `/api/operations/health`), keeps WARNING for unexpected exception types only, and skips the `SELECT 1` ping for connections that went idle less than 30 s ago.
 - **`retail_price_snapshots` has retention.** `api/retail_price_retention.py` runs inside the writer lease after each successful retail-prices import: rows older than `FLUX_RETAIL_PRICE_RETENTION_DAYS` (default 90) are deleted unless they are their key's newest attempt (what `retail_price_attempts_current` and the refresh planner read) or newest `matched` price (what `retail_prices_current`, the optimizer and right-sizing read). The key is `(arm_region_name, arm_sku_name, price_profile, currency)`; the table keeps its ART index and is never altered. The job log states rows deleted and remaining.
 
 ### Azure provider
@@ -213,11 +223,11 @@ Advisor recommendations are semantically de-duplicated before storage using
 scope, resource, recommendation type, action, and target context. The
 Opportunities projection applies a second defensive semantic de-duplication
 while preserving distinct subscription-level commitment variants. Flux
-stores active Advisor recommendations of every category (since the SQL
-Posture section, 2026-09), but the Opportunities projection hides Security,
-Reliability, and Operational Excellence by default so they do not inflate the
-FinOps opportunity portfolio; they remain authoritative in their Azure
-services and are shown only where a report asks for them.
+stores active Advisor recommendations of every category (the SQL Posture
+section reads the non-cost ones), but the Opportunities projection hides
+Security, Reliability, and Operational Excellence by default so they do not
+inflate the FinOps opportunity portfolio; they remain authoritative in their
+Azure services and are shown only where a report asks for them.
 
 The commitment dashboard is intentionally a directional cost mix. It compares
 non-negative actual usage cost on eligible meters across On-demand, Reservation,
@@ -261,13 +271,13 @@ All DuckDB connections, including read-only API queries, acquire one
 cross-process lease because DuckDB does not allow a process writer while another
 process holds the file read-only. Independent WebJobs retain separate execution
 locks, while transient external lock holders receive bounded connection retries.
-The lease gate is `data/flux.duckdb.writer.lock` (dev) / `/home/data/flux.duckdb.writer.lock` (prod); uncheckpointed WAL (`*.wal`) must be flushed via `CHECKPOINT` before any file copy.
+The lease gate is `<FLUX_DUCKDB_PATH>.writer.lock` (`data/flux.duckdb.writer.lock` locally, `/home/data/flux.duckdb.writer.lock` on App Service); uncheckpointed WAL (`*.wal`) must be flushed via `CHECKPOINT` before any file copy.
 The PostgreSQL operational store (`OperationalStore`) uses a bounded connection
 pool (default 8, configurable via `FLUX_OPERATIONAL_POOL_SIZE`) with checkout
 ping and clean read-only release; idle connections are reused instead of
 re-handshaking TLS on every call.
 
-**Pipeline build stamping:** `.gitea/workflows/deploy.yml` step "Stamp build version" writes `version.json` `{commit, shortCommit, buildId, buildTime, ref, version: "2.0.0"}` from `GITHUB_SHA` into both `frontend/dist/version.json` and `version.json`, truncates `shortCommit` to 7 chars, and stages both into the zip (the retired `azure-pipelines.yml` did the same until 2026-09-11). The additive settings step then reapplies the safety-net keys (`FLUX_HOST`, `FLUX_PORT`, `WEBSITE_SKIP_RUNNING_KUDUAGENT`, `FLUX_AUTH_MODE`) so a settings wipe self-heals on the next deploy.
+**Pipeline build stamping:** the deploy pipeline's "Stamp build version" step writes `version.json` `{commit, shortCommit, buildId, buildTime, ref, version: "2.0.0"}` from `GITHUB_SHA` into both `frontend/dist/version.json` and `version.json`, truncates `shortCommit` to 7 chars, and stages both into the zip. A later settings step reapplies the safety-net app settings (`FLUX_HOST`, `FLUX_PORT`, `WEBSITE_SKIP_RUNNING_KUDUAGENT`, `FLUX_AUTH_MODE`) additively, so a settings wipe self-heals on the next deploy.
 
 Valuation never infers a missing SKU price. For VM right-sizing, Flux requires an
 explicit Azure Advisor target SKU and an unambiguous primary hourly consumption
@@ -296,17 +306,16 @@ raw figure is exposed only under a month-to-date name (`actualM2DCost` with
 inventory), and the previous complete calendar month under `*LastMonthCost`
 (see "Field renames 2026-09" below).
 
-Previously the Opportunities export's `actualMonthlyCost` column (and the same
-API field) held the raw month-to-date sum. On day *d* of a 30-day month it showed
-about *d*/30 of the month — roughly 40% on the 12th — and remediation savings
-derived from it were understated by the same factor.
+A raw month-to-date sum labelled monthly understates the month in proportion to
+the day: on day *d* of a 30-day month it shows about *d*/30 of the month, and
+savings derived from it are understated by the same factor.
 
 The run rate was chosen over the last complete calendar month or a trailing 30
 days, both of which `daily_cost_history` could supply at resource grain, because
 it is the basis governed savings are already valued on: a resource's monthly cost
 and the savings computed from it reconcile by construction. The daily history is
-also filled by the separate `flux-cost-history` job, whose per-scope coverage is
-incomplete. The run rate's known weakness is the first days of a month, when one
+also filled by the separate `flux-cost-history` job, whose per-scope coverage can
+be incomplete. The run rate's known weakness is the first days of a month, when one
 or two days of charges are extrapolated; the observed window is exported next to
 every value so an early-month figure can be discounted.
 
@@ -326,8 +335,8 @@ summaries use distinct observed hour buckets for coverage and retain 16 days of
 raw samples: the 14-day right-sizing evidence window plus a 2-day margin
 (`FLUX_LOGICMONITOR_METRIC_RETENTION_DAYS` and
 `FLUX_TELEMETRY_SAMPLE_RETENTION_DAYS`, both 16; the shorter of the two is the
-real retention). Nothing reads raw samples older than the summary window, and a
-30-day retention doubled the samples table under the DuckDB memory cap. The
+real retention). Nothing reads raw samples older than the summary window, so a
+longer retention only grows the samples table against the DuckDB memory cap. The
 imported baseline remains preferred until an incremental window has matured,
 preventing a short first run from replacing governed history.
 
@@ -351,18 +360,17 @@ never joins the CPU sources, so the CPU disagreement rule is unchanged, and its
 guest memory counts once its own coverage clears the governed threshold, so a
 VM with Azure Monitor CPU and Log Analytics memory reaches a full classification
 and the recommendation names the memory source in its reason. The older
-`ama_log_analytics` hourly summary inside `azure_monitor_sync` remains in place
-but is not read by right-sizing; retire `FLUX_AMA_LOG_ANALYTICS_WORKSPACE_ID`
-once the checkpointed source is validated.
+`ama_log_analytics` hourly summary inside `azure_monitor_sync`
+(`FLUX_AMA_LOG_ANALYTICS_WORKSPACE_ID`) remains in place but is not read by
+right-sizing; it is superseded by the checkpointed source.
 
 ## Field renames 2026-09
 
-A consumer reading `actualMonthlyCost` assumed a month's cost; it was a
-month-to-date sum until PR #23 turned it into a run rate, and the other
-"monthly" names still held plain month-to-date amounts. Every consumer-facing
-cost name (API JSON, CSV/XLSX exports, semantic views, Ask Flux tool output,
-TypeScript types, UI labels) now says which of three figures it carries
-(`api/cost_fields.py`):
+A consumer reading `actualMonthlyCost` assumed a month's cost; it first held a
+month-to-date sum, then a run rate, and the other "monthly" names held plain
+month-to-date amounts. Every consumer-facing cost name (API JSON, CSV/XLSX
+exports, semantic views, Ask Flux tool output, TypeScript types, UI labels) now
+says which of three figures it carries (`api/cost_fields.py`):
 
 | Figure | Meaning | Source |
 |---|---|---|
@@ -409,13 +417,12 @@ the month-to-date enrichment amount only without FOCUS).
 Savings totals count Advisor commitment recommendations once. Advisor emits a
 reservation recommendation per SKU, region, term and lookback window and a
 savings-plan recommendation per term and lookback; they are alternatives for
-the same on-demand spend, and summing them counted each subscription's
-commitment saving up to six times ($147k of a $181k monthly total on
-2026-09-22). The `opportunity_actionable` CTE keeps one variant per
-`commitment_group` (`ri:<sub>:<sku>:<region>` or `sp:<sub>`) and, per
-subscription, the larger of the reservations sum or the best savings plan;
-every row stays listed with `savingsCounted` and `savingsOverlapNote`, and the
-summary reports `commitmentAlternatives` and
+the same on-demand spend, so summing them would count each subscription's
+commitment saving several times over. The `opportunity_actionable` CTE keeps
+one variant per `commitment_group` (`ri:<sub>:<sku>:<region>` or `sp:<sub>`)
+and, per subscription, the larger of the reservations sum or the best savings
+plan; every row stays listed with `savingsCounted` and `savingsOverlapNote`,
+and the summary reports `commitmentAlternatives` and
 `commitmentAlternativeMonthlySavings`. `workload_report` and the assistant's
 `get_workload_optimization` inherit the same totals.
 
@@ -446,8 +453,8 @@ sync worker and the triggered jobs log the same way as the web process. The call
 - **Trace ids.** The `add_trace_id` middleware in `api/main.py` takes `X-Request-Id` or `X-Correlation-Id` from
   the caller or mints a 16-hex id, holds it in a `ContextVar` for the request, and returns it as `X-Request-Id`
   and `X-Trace-Id`. The global 500 handler logs the exception with that id and returns it as `requestId`.
-- **Application Insights.** When `APPLICATIONINSIGHTS_CONNECTION_STRING` is set (`deploy.yml` re-applies it on
-  every deploy since 2026-09-13; the FluxFinOps resource in westus3), `configure_logging()` adds an OpenTelemetry
+- **Application Insights.** When `APPLICATIONINSIGHTS_CONNECTION_STRING` is set (the deploy pipeline re-applies
+  it on every deploy), `configure_logging()` adds an OpenTelemetry
   `LoggingHandler` to the root logger, backed by a private `LoggerProvider` and `azure-monitor-opentelemetry-exporter`'s
   `AzureMonitorLogExporter`. Records at or above `FLUX_APPINSIGHTS_LOG_LEVEL` (default `INFO`) arrive as traces
   with `traceId`, `logger` and the correlation fields (plus any other `extra={...}` field) as `customDimensions`;
@@ -481,9 +488,9 @@ Kusto starting points: `traces | where customDimensions.traceId == "<X-Trace-Id>
 
 The user authorization, managed-identity ARG path, durable synchronization worker,
 Key Vault-backed external credentials, backup retention, and deployment automation
-are implemented. **Version `2.0.0` + commit `60d6a54` is baked into the artifact (`version.json`) and surfaced at runtime (`/api/health` `commit`, `/api/session` `build`, Shell header chip + footer) — see `api/config.py: _resolve_build_commit` and `api/main.py: health/session`. Pipeline stamping is the source of truth; `git rev-parse` is the last-resort fallback.**
+are implemented. **The version and commit are baked into the artifact (`version.json`) and surfaced at runtime (`/api/health` `commit`, `/api/session` `build`, Shell header chip + footer) — see `api/config.py: _resolve_build_commit` and `api/main.py: health/session`. Pipeline stamping is the source of truth; `git rev-parse` is the last-resort fallback.**
 Centralized observability is in place (structured stdout plus Application Insights, above). Before broader cloud
 production, regularly test database restoration, and introduce an appropriate shared operational
 store before enabling multiple active application instances.
 
-**Ports and hosts:** dev Flux `8765` on `192.0.2.10` (`flux.example.com` inside Contoso VPN), Rill `8786`, production `8000` inside App Service. **DB sizes:** dev host dev `data/flux.duckdb` ~22 MB (single-writer; WAL/`writer.lock` contention with Rill; `CHECKPOINT` before copy), prod snapshot `~/flux-prod-20260808.duckdb` ~9.4 GB. Dev `flux.service` (systemd on `185`) is optional; prod uses WebJobs.
+**Ports:** dev Flux `8765`, Rill `8786` (dev only), production `8000` inside App Service. **Database files:** the mutable DuckDB file is single-writer (WAL/`writer.lock` contention with Rill or a second process; `CHECKPOINT` before copy). Production runs its jobs as App Service WebJobs.

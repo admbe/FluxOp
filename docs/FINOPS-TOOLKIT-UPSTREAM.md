@@ -1,7 +1,6 @@
 # Microsoft FinOps Toolkit upstream governance
 
-Last reviewed: 2026-08-09
-Implementation: `api/finops_toolkit.py` (`TOOLKIT_VERSION = v14`, commit `f3b1b23`)
+Implementation: `api/finops_toolkit.py` (`TOOLKIT_VERSION = v14`, upstream commit `f3b1b23`)
 
 Flux pins compatible Microsoft FinOps Toolkit open data to a reviewed release,
 commit, and SHA-256 checksum in `api/finops_toolkit.py`. Runtime synchronization

@@ -2,13 +2,11 @@
 
 **Status:** Implemented for Query and Cost Details request paths; Export execution remains pending
 **Scope:** Azure Cost Management Query API, Cost Details API, and Exports used by Flux
-**Owner:** Flux FinOps platform
-**Last reviewed:** 2026-08-09
 **Operational state:** `throttle_state` / `cost_history_*` / `cost_history_request_attempts` on the operational plane; `daily_cost_history` reads on the analytical plane
 
 ## Executive summary
 
-Flux now spaces Cost Management requests with a tenant-keyed, database-backed rolling quota ledger plus the existing conservative delay. It retries HTTP 429 and 503 responses and honors Microsoft retry headers when they are present.
+Flux spaces Cost Management requests with a tenant-keyed, database-backed rolling quota ledger plus a conservative minimum delay. It retries HTTP 429 and 503 responses and honors Microsoft retry headers when they are present.
 
 The ledger reserves capacity across rolling 10-second/1-minute/1-hour windows, persists server cooldowns, and reconciles reservations with Azure's `consumed` QPU response header. The fixed delay remains as a conservative minimum interval and fallback for older or test-only stores.
 
@@ -25,7 +23,7 @@ The target policy is:
 
 Microsoft documents Cost Management Query API quotas in **QPU**, or query processing units. The current published tenant quotas are:
 
-| Window | Published quota | Flux operating ceiling (recommended) |
+| Window | Published quota | Flux operating ceiling (default) |
 |---|---:|---:|
 | 10 seconds | 12 QPU | 6 QPU |
 | 1 minute | 60 QPU | 30 QPU |
@@ -57,11 +55,11 @@ Cost Details is appropriate for small, targeted datasets or recovery of a failed
 
 ### Exports
 
-Exports are the preferred ingestion path for recurring historical data at estate scale. Export execution can also return 429 with `x-ms-ratelimit-microsoft.consumption-retry-after`; that value must be honored before the next execution attempt. A custom export period is limited to one calendar month.
+Exports are the preferred ingestion path for recurring historical data at scale. Export execution can also return 429 with `x-ms-ratelimit-microsoft.consumption-retry-after`; that value must be honored before the next execution attempt. A custom export period is limited to one calendar month.
 
 ## What Flux does today
 
-The current implementation has several good safeguards:
+The current implementation has several safeguards:
 
 - `SharedRequestGate` uses the operational database to coordinate a named `cost-management` request slot across workers.
 - The default request delay is 20 seconds.
@@ -72,16 +70,22 @@ The current implementation has several good safeguards:
 - Cost history is queried in 14-day windows, and Cost Details fallback is capped at four reports per run.
 - Background cost-history work and ad-hoc synchronization share the Cost Management gate.
 
-The relevant defaults are currently:
+The relevant settings and defaults are:
 
-```text
-cost_management_request_delay_seconds = 20
-cost_management_max_retries = 5
-cost_management_throttle_cooldown_seconds = 30
-cost_history_chunk_days = 14
-cost_details_max_reports_per_run = 4
-cost_history_refresh_days = 14
-```
+| Setting | Environment variable | Default |
+|---|---|---:|
+| `cost_management_request_delay_seconds` | `FLUX_COST_MANAGEMENT_REQUEST_DELAY_SECONDS` | 20 |
+| `cost_management_max_retries` | `FLUX_COST_MANAGEMENT_MAX_RETRIES` | 5 |
+| `cost_management_throttle_cooldown_seconds` | `FLUX_COST_MANAGEMENT_THROTTLE_COOLDOWN_SECONDS` | 30 |
+| `cost_management_qpu_budget_10_seconds` | `FLUX_COST_MANAGEMENT_QPU_BUDGET_10_SECONDS` | 6 |
+| `cost_management_qpu_budget_60_seconds` | `FLUX_COST_MANAGEMENT_QPU_BUDGET_60_SECONDS` | 30 |
+| `cost_management_qpu_budget_3600_seconds` | `FLUX_COST_MANAGEMENT_QPU_BUDGET_3600_SECONDS` | 300 |
+| `cost_management_timeout_seconds` | `FLUX_COST_MANAGEMENT_TIMEOUT_SECONDS` | 120 |
+| `cost_management_client_type` | `FLUX_COST_MANAGEMENT_CLIENT_TYPE` | `FluxFinOps` |
+| `cost_management_api_version` | `FLUX_COST_MANAGEMENT_API_VERSION` | `2025-03-01` |
+| `cost_history_chunk_days` | `FLUX_COST_HISTORY_CHUNK_DAYS` | 14 |
+| `cost_history_refresh_days` | `FLUX_COST_HISTORY_REFRESH_DAYS` | 14 |
+| `cost_details_max_reports_per_run` | `FLUX_COST_DETAILS_MAX_REPORTS_PER_RUN` | 4 |
 
 ### What the current delay means
 
@@ -95,7 +99,7 @@ However, that calculation is only safe if all of the following are true:
 - the request does not encounter an entity or client-type limit;
 - Microsoft’s QPU accounting remains unchanged.
 
-Those assumptions are not guaranteed. A 12-month query is locally treated as materially more expensive than a short query, and successful Query responses now reconcile that estimate with Azure's QPU headers. Cost Details uses the same tenant gate for its management-plane create and poll calls; Export execution remains an external scheduled operation and still needs to be run through the same policy when automated by Flux.
+Those assumptions are not guaranteed. A 12-month query is locally treated as materially more expensive than a short query, and successful Query responses reconcile that estimate with Azure's QPU headers. Cost Details uses the same tenant gate for its management-plane create and poll calls; Export execution remains an external scheduled operation and still needs to be run through the same policy when automated by Flux.
 
 ### Two-plane placement
 
@@ -114,9 +118,9 @@ Because `throttle_state` is operational, a restored analytical snapshot never lo
 
 ## Diagnosis of the repeated-throttling problem
 
-The current design is now **quota-aware** for Flux's Query and Cost Details request paths. Export execution remains the next integration point if Flux begins creating or executing exports itself.
+The design is **quota-aware** for Flux's Query and Cost Details request paths. Export execution remains the next integration point if Flux begins creating or executing exports itself.
 
-The main gaps are:
+The remaining gaps are:
 
 1. **Export execution is outside the application gate.** The PowerShell provisioning script is not a recurring Flux request worker and does not yet reserve from the operational ledger.
 2. **Header persistence is scoped to request-attempt and sync telemetry.** A dedicated quota dashboard still needs to expose the tenant ledger and rolling remaining capacity.
@@ -126,7 +130,7 @@ The main gaps are:
 6. **Backfill bursts.** Initial 90-day backfills, 14-day windows, 13-month monthly queries, and multiple cost types can produce a large queue after a deployment or failed run.
 7. **Unfair retry risk.** A repeatedly failing head-of-queue scope can delay every other missing subscription unless the work queue records next-eligible time and rotates fairly.
 
-The five direct subscription checks that returned HTTP 429 are consistent with the original diagnosis. They should not be interpreted as proof that Flux exceeded the published numbers by itself; they prove why header-driven cooldowns and a shared tenant ledger are necessary.
+A 429 on a single subscription does not mean Flux alone exceeded the published quota: the quota is tenant-wide and shared with other clients. This is why Flux uses header-driven cooldowns and a shared tenant ledger rather than local counting alone.
 
 ```mermaid
 flowchart LR
@@ -151,17 +155,17 @@ All Cost Management Query, Cost Details, and Export work should pass through a d
 - 10-second, 1-minute, and 1-hour reservations;
 - owner/worker lease and attempt count.
 
-The database-backed gate now stores rolling reservations and server cooldown state in `cost_management_quota_state`. It is keyed by tenant so background history, ad-hoc synchronization, and Cost Details recovery contend for the same capacity.
+The database-backed gate stores rolling reservations and server cooldown state in `cost_management_quota_state`. It is keyed by tenant so background history, ad-hoc synchronization, and Cost Details recovery contend for the same capacity.
 
 ### 2. Conservative operating ceiling
 
-Flux currently uses the following conservative operating ceiling:
+Flux uses the following conservative operating ceiling by default:
 
 - no more than 6 estimated QPU per 10 seconds;
 - no more than 30 estimated QPU per minute;
 - no more than 300 estimated QPU per hour;
 - one active Cost Management request per tenant at a time;
-- optional 10–30% randomized jitter on normal scheduling delays (not yet enabled; the existing 20-second minimum remains the conservative default).
+- optional 10–30% randomized jitter on normal scheduling delays (not yet enabled; the 20-second minimum remains the conservative default).
 
 This is intentionally conservative. The scheduler may dispatch sooner only when the persisted headers and rolling ledger show capacity. The ceiling must never be confused with Microsoft’s published quota.
 
@@ -225,12 +229,14 @@ The following should be visible in logs, operational tables, and eventually the 
 - time since last successful refresh;
 - Cost Details and Export operation age/poll count.
 
+`GET /api/operations/pipeline` (admin) returns the shared throttle state and the most recent `costHistoryAttempts` in one call.
+
 Alert when:
 
 - any tenant has three consecutive 429s;
 - a cooldown exceeds 15 minutes;
 - a scope has been deferred for more than 24 hours;
-- coverage falls below the configured estate target;
+- coverage falls below the configured coverage target;
 - actual QPU consumption is materially higher than the local estimate;
 - the same scope repeatedly fails while other scopes are healthy.
 
@@ -263,9 +269,9 @@ The throttling work should be considered complete when:
 
 ## Operational notes
 
-- **Build / version:** `2.0.0` + `ca66a85` (`version.json` → `settings.build_commit` → `GET /api/health` `commit`).
-- **Ports & hosts:** dev `8765` on `192.0.2.10` (`flux.example.com` inside Contoso VPN), Rill `8786`, prod `0.0.0.0:8000`. DuckDB is single-writer (`writer.lock`/`*.wal`); `CHECKPOINT` before any file copy.
-- **Pipeline safety-net** (`72bfcdd`): additive `az webapp config appsettings set` reapplies `FLUX_HOST`, `FLUX_PORT`, `WEBSITE_SKIP_RUNNING_KUDUAGENT`, `FLUX_AUTH_MODE` on every deploy; never use ARM `GET /config/appsettings` for read-modify-write (must be `POST /config/appsettings/list`).
+- **Build / version:** `version.json` → `settings.build_commit` → `GET /api/health` `commit`.
+- **Ports:** dev `8765` (`FLUX_PORT`), Rill `8786`; production binds `FLUX_HOST`/`FLUX_PORT` from app settings. DuckDB is single-writer (`writer.lock`/`*.wal`); `CHECKPOINT` before any file copy.
+- **App settings:** when a deploy pipeline reapplies settings such as `FLUX_HOST`, `FLUX_PORT`, `WEBSITE_SKIP_RUNNING_KUDUAGENT` and `FLUX_AUTH_MODE`, use additive `az webapp config appsettings set`. Never use ARM `GET /config/appsettings` for read-modify-write; the read must be `POST /config/appsettings/list`.
 - **Snapshot reads:** throttle and cost-history state is operational (PostgreSQL `throttle_state`/`cost_history_*`); `daily_cost_history` is analytical and snapshot-published — web reads the last approved snapshot.
 
 ## Microsoft references

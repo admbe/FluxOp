@@ -1,13 +1,12 @@
 # Flux virtual tags
 
-Last reviewed: 2026-09-12
 Implementation: `api/virtual_tags.py` (validation and evaluation), `api/virtual_tags_store.py` (rules, dimensions, overrides, showback), `api/virtual_tags_config.py` + `api/virtual_tags_config_store.py` + `api/virtual_tags_config_routes.py` (editor writes, export/import, change sets), `api/operational_store.py` (storage), `frontend/src/components/virtualTags/` (editor)
 
 ## Purpose
 
 Virtual tags are governed business metadata stored in Flux. They make cost and inventory classifiable even when Azure native tags are absent, inconsistent, inherited from another source, or not yet approved for write-back. They are not automatically written to Azure.
 
-Flux now treats virtual tags as first-class reporting dimensions. Administrators manage dimensions, rules, per-resource overrides and configuration export/import under **Administration → Configuration → Virtual tags**; the page is shown only to Flux.Admin and every endpoint behind it enforces the admin role. Readers use virtual tags under **Reports → Governance & allocation → Virtual tag showback**.
+Flux treats virtual tags as first-class reporting dimensions. Administrators manage dimensions, rules, per-resource overrides and configuration export/import under **Administration → Configuration → Virtual tags**; the page is shown only to Flux.Admin and every endpoint behind it enforces the admin role. Readers use virtual tags under **Reports → Governance & allocation → Virtual tag showback**.
 
 ## Two-plane placement
 
@@ -52,7 +51,7 @@ A dimension's **default value** is an ordinary rule, not a separate mechanism: p
 
 ### Override resource IDs are case-insensitive
 
-Azure resource IDs are case-insensitive, so override lookups compare `lower(resource_id)`. Before 2026-09-12 they compared the stored value exactly, so the showback report, inventory and effective-tag lookups never matched an override row stored mixed-case, which rows written outside the API (the DC2A direct import) can be. Every override write (the override import and rollback endpoints, configuration import, and the override editor) now stores the lower-cased ID and replaces any differently-cased copy of the same resource and key. Existing mixed-case rows are not migrated: they match as they are, and the next write to that override normalizes it. Where differently-cased copies of one override exist, evaluation applies the manual copy over the imported one, then the most recently updated. PostgreSQL has an expression index, `virtual_tag_overrides_lower_resource_idx`, so per-resource lookups stay indexed.
+Azure resource IDs are case-insensitive, so override lookups compare `lower(resource_id)`; an exact comparison would never match an override row stored mixed-case, which rows written outside the API (a direct database import, for example) can be. Every override write (the override import and rollback endpoints, configuration import, and the override editor) now stores the lower-cased ID and replaces any differently-cased copy of the same resource and key. Existing mixed-case rows are not migrated: they match as they are, and the next write to that override normalizes it. Where differently-cased copies of one override exist, evaluation applies the manual copy over the imported one, then the most recently updated. PostgreSQL has an expression index, `virtual_tag_overrides_lower_resource_idx`, so per-resource lookups stay indexed.
 
 ## Rule criteria
 
@@ -79,7 +78,7 @@ Supported operators:
 - `in`
 - `exists`
 - `not_exists`
-- `matches`: a case-insensitive glob (`*`, `?`, `[seq]`) on any field, the generalized form of the legacy `namePatterns`. Added 2026-09-12; before that an unknown operator failed closed and could not be saved, so no existing rule changed meaning.
+- `matches`: a case-insensitive glob (`*`, `?`, `[seq]`) on any field, the generalized form of the legacy `namePatterns`.
 
 Every operator except `exists` and `not_exists` accepts `value` or a `values` list; for `contains`, `starts_with`, `matches` and `in` any listed value can match.
 
@@ -233,14 +232,14 @@ Native write-back is a separate governed workflow. It requires an approved scope
 
 ## Operational notes
 
-- **Build:** `2.0.0` + `ca66a85` (`version.json` stamped by `.gitea/workflows/deploy.yml`).
-- **Pipeline safety-net** reapplies `FLUX_HOST`/`FLUX_PORT`/`WEBSITE_SKIP_RUNNING_KUDUAGENT`/`FLUX_AUTH_MODE` on every deploy; `GET /config/appsettings` returning `{}` (2026-08-08) must not be used for read-modify-write.
+- **Build:** the running commit is stamped into `version.json` at deploy time and reported by `GET /api/health`.
+- **Pipeline safety-net** reapplies `FLUX_HOST`/`FLUX_PORT`/`WEBSITE_SKIP_RUNNING_KUDUAGENT`/`FLUX_AUTH_MODE` on every deploy. Do not read-modify-write App Service settings through `GET .../config/appsettings`, which can return `{}`; use `POST .../config/appsettings/list`.
 - **Ports:** dev `8765` / Rill `8786` / prod `8000` (see `docs/architecture.md`).
 - **Snapshot mode:** virtual-tag rules/overrides are operational (survive snapshot restores); cost allocation is derived at query time from analytical snapshots.
 
 ## Deployment and rollback
 
-Application deployment follows the normal `main` Azure DevOps pipeline. Schema initialization is additive:
+Application deployment follows the normal `main` deployment pipeline. Schema initialization is additive:
 
 - Creates `virtual_tag_dimensions` if absent (operational plane).
 - Adds `virtual_tag_rules.effect` with default `include` if absent.
@@ -254,7 +253,7 @@ Application deployment follows the normal `main` Azure DevOps pipeline. Schema i
 
 Flux ships virtual-tag configurations as files under `config/virtual-tags/`, in the JSON export format above, applied through the same dry-run and apply path as an upload (merge mode, fixed `ruleId`s so a re-import updates rather than duplicates). They appear under **Import & export → Shipped configurations**.
 
-- `sql-workload.json` (2026-09-16): the `workload = SQL` dimension with the `sql-edition` and `sql-licence` dimensions and the two rules the engine can express (SQL resource-type prefixes; VMs named `*sql*`). The seed endpoint `POST /api/admin/virtual-tags/seed/sql-workload` adds `imported` overrides for what rules cannot reach (VMs known to be SQL only through a SqlVirtualMachine registration or a MicrosoftSQLServer image, and their disks and NICs) and never overwrites a manual override. See [SQL-WORKLOADS.md](SQL-WORKLOADS.md).
+- `sql-workload.json`: the `workload = SQL` dimension with the `sql-edition` and `sql-licence` dimensions and the two rules the engine can express (SQL resource-type prefixes; VMs named `*sql*`). The seed endpoint `POST /api/admin/virtual-tags/seed/sql-workload` adds `imported` overrides for what rules cannot reach (VMs known to be SQL only through a SqlVirtualMachine registration or a MicrosoftSQLServer image, and their disks and NICs) and never overwrites a manual override. See [SQL-WORKLOADS.md](SQL-WORKLOADS.md).
 
 ## Known limitations and next evolution
 

@@ -1,9 +1,8 @@
 # Knowledge service
 
 Typed, evidenced relationships over the estate, served from PostgreSQL and
-computed from the same domain code the reports use. Design and rationale:
-`assessment/knowledge-graph-spec.md` and `assessment/implementation-plan.md`
-in the parent workspace. This page is the operator's view.
+computed from the same domain code the reports use. This page is the
+operator's view.
 
 ## What it is
 
@@ -26,7 +25,7 @@ by the ids the graph selects.
 | `CONTAINS` | scope → resource / scope | parsed ARM id | exact |
 | `ATTACHED_TO` | disk / NIC → VM | `resources_current` `managedBy`, `properties.virtualMachine.id` | exact |
 | `REGISTERS` | SQL VM registration → VM | `resources_current` `properties.virtualMachineResourceId` | exact |
-| `MEMBER_OF` | VM → host pool (single-valued: one pool per VM, confirmed 2026-09-21) | `avd_inventory` session host register | exact; a VM the register lists under two pools gets no membership and a warning |
+| `MEMBER_OF` | VM → host pool (single-valued: one pool per VM) | `avd_inventory` session host register | exact; a VM the register lists under two pools gets no membership and a warning |
 | `USES` | host pool → storage account | `avd_profile_shares` via `avd_profile.attribute_account` | rule (tag) or heuristic (resource group, name) |
 | `CLASSIFIED_AS` | VM → `workload=SQL` | `sql_workloads.classify_vm` | exact (registration) or rule (image/name/tag) |
 
@@ -175,11 +174,8 @@ apply time matters at 100k+.
   retrieved, open an entity's relationships, open the unattributed report).
   The model never emits a route.
 
-Real estate (snapshot 506): 8,310 opportunities become recommendations in
-one run; the 30-day unattributed AVD figure is $7,819 across 102 resources,
-of which eight storage accounts with no collected profile shares account for
-$6,820. Acknowledgement decisions live in the operational PostgreSQL, so a
-local run against a snapshot copy shows none.
+Acknowledgement decisions live in the operational PostgreSQL, so a local
+run against a copy of the analytical snapshot shows none.
 
 ## API
 

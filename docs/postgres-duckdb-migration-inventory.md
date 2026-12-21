@@ -1,86 +1,90 @@
-# FluxFinOps PostgreSQL + DuckDB Migration Inventory
+# PostgreSQL and DuckDB storage split
 
-**Status:** discovery + post-cutover evidence (two-plane, publication/consumption, `ca66a85` build identity)  
-**Prepared:** 2026-07-26  
-**Last updated:** 2026-09-25 — current-state summary, §1.1 pending list and §1.3 applier scope reconciled with the code; build stamp now from `.gitea/workflows/deploy.yml`
-**Build:** `2.0.0` + `4cfbfb7` in production on 2026-09-25 — stamped `version.json`, resolved `settings.build_commit`, surfaced `/api/health` + `/api/session` + Shell chip+footer  
-**Purpose:** map current repository data objects and access paths before any runtime cutover
+Flux keeps two kinds of state in two stores. PostgreSQL holds the **operational plane**: configuration, coordination, claims, retries, throttling, user and administrator mutations, and publication metadata. DuckDB holds the **analytical plane**: append-only history, derived evidence and the current-state projections that reports read. Immutable DuckDB snapshots, distributed through Blob (or local) storage, connect the two so the web process never opens the mutable analytical file.
 
-This document is the first discovery artifact for the interim PostgreSQL + DuckDB migration plan. It captures what exists in the repository today, where the mutable state currently lives, and which code paths are the likely migration boundaries.
+This document lists which data lives where and why, how the planes coordinate, and how a deployment moves operational state from a DuckDB-only installation to PostgreSQL. For the overall design see `docs/architecture.md`, "Design principles" (item 6) and "DuckDB".
 
-> **DB realities (evidence):** dev host `data/flux.duckdb` **22 MB**; prod export `~/flux-prod-20260808.duckdb` (symlinked `data/flux-prod.duckdb`) **9.4 GB** on dev host `192.0.2.10` — that host also answers as `flux.example.com` but **only inside the Contoso VPN/prod subnet**; there is no public DNS for it in this workspace. DuckDB is single-writer: concurrent Rill (`8786`) or a second Flux process on `data/flux.duckdb.writer.lock`/`*.wal` truncates the copy — recovery is `CHECKPOINT` before `cp`. App Service persistence `/home/data/flux.duckdb`; `WEBSITE_RUN_FROM_PACKAGE=1` avoids rsync contention. Dev host `flux.service` (systemd on `185`) is optional dev runner only; prod runners are **Azure App Service WebJobs**.
-
-> **Version contract:** `.gitea/workflows/deploy.yml` (step "Stamp build version") stamps `version.json` `2.0.0` + `GITHUB_SHA` into both `frontend/dist/version.json` and `version.json` (`shortCommit` truncated to 7, staged into the zip); before 2026-09-11 `azure-pipelines.yml` did the same from `$(Build.SourceVersion)`. `api/config.py:_resolve_build_commit()` → `settings.build_commit`; `api/main.py` exposes it at `GET /api/health` (`commit`) + `GET /api/session` (`build` + `dataCurrency`); `frontend/src/components/Shell.tsx` renders the header chip (`app-version-chip`, click-to-copy) + footer (+ `data-currency-chip` alongside). See `docs/architecture.md`, docs/architecture.md, `README.md`.
-
-It is intentionally conservative:
-
-- it does not change runtime behavior;
-- it does not assume PostgreSQL schema names beyond the plan;
-- it treats current DuckDB tables as the source of truth for present ownership;
-- it marks target ownership as provisional where the codebase has not yet been refactored.
-
-## 0. Current state (2026-09-25)
-
-Production runs the two-plane model: `/api/health` reports `operationalDatabase: postgres`, `database: duckdb` and
-`analyticsReadMode: snapshot`, and the cutover tag `flux-postgres-operational-complete` was published on
-2026-09-11.
+## 0. Storage model
 
 - **On PostgreSQL:** sync runs, source runs and claims; `throttle_state`; cost-history attempts and scope runs;
-  `focus_import_runs`; cost anomaly reviews; Flux Intelligence usage; virtual tags; budget groups; an optional feature;
-  VM power hours; `analytics_publications` and `analytics_apply_jobs`; the DuckDB writer lease (advisory lock).
+  `focus_import_runs`; cost anomaly reviews; Flux Intelligence usage; virtual tags; budget groups; VM power hours;
+  optional features' operational tables; `analytics_publications` and `analytics_apply_jobs`; the DuckDB writer
+  lease (advisory lock).
 - **Stays in DuckDB by design:** analytical history and current views, and `source_sync_state`, whose lineage is
   committed in the same DuckDB transaction as the data it describes.
-- **Also stays in DuckDB by design (decided 2026-09-26):** telemetry collection state (`telemetry_runs`,
-  `telemetry_collection_checkpoints`, `telemetry_resource_attempts`, `api/telemetry_store.py`). It is analytical
-  lineage, not control-plane state: the `telemetry_metric_summaries_current`, `resource_source_matches_current` and
-  `telemetry_resource_attempts_current` views keep only rows whose `telemetry_runs.status = 'succeeded'`, and the
-  attempts and checkpoints are joined into inventory and telemetry queries (`api/database.py`, `api/telemetry_store.py`). Snapshot readers
-  open only the published DuckDB file, so moving these tables to PostgreSQL would break those views unless they were
-  copied back into every snapshot. They are written only by the collectors, which already hold the DuckDB writer
-  lease, so they need no cross-instance coordination of their own.
-- **Legacy tables removed:** `FluxDatabase.init()` no longer creates the legacy operational tables or the
-  `azure_integration` seed in the analytics file (#108).
-- **Accepted interim design:** only `flux-retail-prices` stages through the `analytics_apply_jobs` registry. The
-  other collectors write DuckDB directly under the writer lease (§1.3).
-- **Not done:** Phase 8 scale-out and failure-injection validation. PostgreSQL-backed tests now run in CI against a
-  throwaway PostgreSQL 16 (`scripts/ci_postgres.py`), including multi-instance claim and advisory-lock concurrency
-  tests; genuine multi-instance scale-out and failure injection remain.
+- **Telemetry collection state also stays in DuckDB:** `telemetry_runs`, `telemetry_collection_checkpoints`,
+  `telemetry_resource_attempts` (`api/telemetry_store.py`). It is analytical lineage, not control-plane state: the
+  `telemetry_metric_summaries_current`, `resource_source_matches_current` and `telemetry_resource_attempts_current`
+  views keep only rows whose `telemetry_runs.status = 'succeeded'`, and the attempts and checkpoints are joined into
+  inventory and telemetry queries (`api/database.py`, `api/telemetry_store.py`). Snapshot readers open only the
+  published DuckDB file, so moving these tables to PostgreSQL would break those views unless they were copied back
+  into every snapshot. They are written only by the collectors, which already hold the DuckDB writer lease, so they
+  need no cross-instance coordination of their own.
+- **The analytics file carries no operational tables:** `FluxDatabase.init()` does not create the legacy
+  operational tables or an `azure_integration` seed in the analytics file.
+- **Staged applies are opt-in per collector:** only `flux-retail-prices` stages through the `analytics_apply_jobs`
+  registry. The other collectors write DuckDB directly under the writer lease (§1.3).
+- **Scale-out:** PostgreSQL-backed tests run in CI against a throwaway PostgreSQL 16 (`scripts/ci_postgres.py`),
+  including multi-instance claim and advisory-lock concurrency tests. Running several active application instances
+  under load, and failure injection, are not yet validated.
 
-## 1. Repository state at discovery time (2026-07-26, historical)
+## 1. Configuration
 
-Evidence in the repo at discovery:
+| Setting | Default | Effect |
+|---|---|---|
+| `FLUX_OPERATIONAL_DATABASE_ENABLED` | `false` | `true` puts operational state in PostgreSQL. |
+| `FLUX_OPERATIONAL_DATABASE_URL` | empty | PostgreSQL connection URL for the operational store. |
+| `FLUX_OPERATIONAL_POOL_SIZE` | `8` | Bounded connection pool size (§9). |
+| `FLUX_OPERATIONAL_DUCKDB_PATH` | `FLUX_DUCKDB_PATH` | Where operational state lives when PostgreSQL is off. |
+| `FLUX_ALLOW_DUCKDB_OPERATIONAL_FALLBACK` | `false` | Lets App Service start without PostgreSQL (deliberate rollback only). |
+| `FLUX_DUCKDB_PATH` | `data/flux.duckdb` | The mutable analytical database. |
+| `FLUX_WRITER_LEASE_WAIT_SECONDS` | `300` | How long jobs wait for the writer lease; the web waits 0 s. |
+| `FLUX_SYNC_CLAIM_LEASE_SECONDS` | `900` | Expiry of a sync claim, extended by stage updates (§1.3). |
 
-- FluxFinOps used DuckDB as the only application store.
-- There was no PostgreSQL driver or runtime PostgreSQL store module in `requirements.txt` or `api/` (both exist
-  now: `api/operational_store.py`).
-- DuckDB connection handling was centralized in `api/database.py`.
-- The schema was created and evolved inside `api/database.py`.
-- Worker coordination, retry gating, analytics writes, and report reads shared the same DuckDB-backed runtime.
+Without PostgreSQL (`FLUX_OPERATIONAL_DATABASE_ENABLED` unset), operational state falls back to DuckDB at
+`FLUX_OPERATIONAL_DUCKDB_PATH`, which defaults to the same file as `FLUX_DUCKDB_PATH` (`api/config.py`). Set it
+explicitly to keep operational state in a separate file. This mode is for development and single-process use.
 
-## 1.1 Sprint progress since discovery
+On App Service (`WEBSITE_SITE_NAME` set), `Settings.require_operational_database()` refuses to start the web
+process or any job unless `FLUX_OPERATIONAL_DATABASE_ENABLED=true` and `FLUX_OPERATIONAL_DATABASE_URL` is set.
+`FLUX_ALLOW_DUCKDB_OPERATIONAL_FALLBACK=1` overrides that for a deliberate return to DuckDB operational state and
+logs a warning.
 
-The first migration seam is now in place:
+At startup the web process always runs `init_operational()` (idempotent `CREATE TABLE IF NOT EXISTS`, so tables
+added between releases appear on deploy). It runs the DuckDB `init()` only when PostgreSQL is off, and it rebuilds
+the materialized `*_current` tables (`refresh_current_views()`, best-effort) only outside snapshot mode; in snapshot
+mode the published snapshot already contains them. Startup never depends on the mutable analytical store.
 
-- `api/operational_store.py` provides a separate operational store abstraction.
-- `api/database.py` now has an `operational_connect()` path and a dedicated operational backend name.
-- Cost-history run state has been redirected away from the primary analytics file.
-- Without PostgreSQL (`FLUX_OPERATIONAL_DATABASE_ENABLED` unset), operational state falls back to DuckDB at
-  `FLUX_OPERATIONAL_DUCKDB_PATH`, which defaults to the same file as `FLUX_DUCKDB_PATH` (`api/config.py`). Set it
-  explicitly to keep operational state in a separate file.
+## 1.1 Migrating operational state to PostgreSQL
 
-Done since: synchronization state cutover, PostgreSQL deployment configuration and live validation (production
-cutover 2026-09-11).
+An installation that started with DuckDB-only operational state moves it with `api/operational_migration.py`:
 
-Also done: PostgreSQL-backed tests in CI (#103), removal of the legacy operational tables from the analytics file
-(#108), and the decision to keep telemetry collection state in DuckDB (above).
+- `python scripts/migrate_operational_state.py --replace [--duckdb-path <file>]` (reads
+  `FLUX_OPERATIONAL_DATABASE_URL`; `--duckdb-path` defaults to `FLUX_DUCKDB_PATH`), or the triggered WebJob
+  `flux-operational-migration`, which migrates `/home/data/flux.duckdb`.
+- It copies `azure_integration`, `sync_runs`, `sync_source_runs`, `focus_import_runs`,
+  `intelligence_usage_events`, `intelligence_transcript_events`, `cost_anomaly_reviews`, `cost_history_runs`,
+  `cost_history_scope_runs`, `cost_history_request_attempts` and `cost_details_backfill_scopes` where they exist.
+- `--replace` is required: the target tables are truncated first. The DuckDB source is opened read-only and is left
+  unchanged, so it remains the rollback artifact.
+- Each table's PostgreSQL row count must equal the source count or the run fails. The output lists each table's row
+  count and a sha256 checksum of its rows, and a `schema_migrations` row records the migration version.
 
-Still pending:
+Order of operations for a deployment:
 
-- Phase 8 scale-out and failure-injection validation.
+1. Provision PostgreSQL and set `FLUX_OPERATIONAL_DATABASE_URL`.
+2. Stop scheduled jobs and the sync worker (or quiesce the deployment) so the DuckDB operational tables stop changing.
+3. Run the migration and keep its JSON output.
+4. Set `FLUX_OPERATIONAL_DATABASE_ENABLED=true` and restart.
+5. Enable snapshot publication and reads (§1.2) once PostgreSQL is serving.
+
+Rollback: set `FLUX_OPERATIONAL_DATABASE_ENABLED=false` together with `FLUX_ALLOW_DUCKDB_OPERATIONAL_FALLBACK=1`;
+the untouched DuckDB operational tables are used again (anything written to PostgreSQL since the cutover is not
+copied back).
 
 ## 1.2 Snapshot publication and consumption (plan sections 12-13)
 
-Implemented 2026-07-28 in `api/analytics_snapshot.py`:
+Implemented in `api/analytics_snapshot.py`:
 
 - `SnapshotPublisher` checkpoints the mutable database under the writer
   lease, validates an independent read-only candidate (critical tables,
@@ -88,73 +92,76 @@ Implemented 2026-07-28 in `api/analytics_snapshot.py`:
   snapshot storage, and records an approved row in `analytics_publications`
   (operational store). Rejected candidates are recorded and never approved;
   the previous version stays current. Retention pruning is applied on both
-  the ledger and storage.
+  the ledger and storage (`FLUX_ANALYTICS_SNAPSHOT_RETENTION`, default 5
+  versions, plus the newest version per UTC day for
+  `FLUX_ANALYTICS_SNAPSHOT_DAILY_RETENTION_DAYS`, default 14).
 - `AnalyticsSnapshotManager` (web) adopts the newest approved publication:
   download, checksum verification, read-only smoke validation, then an atomic
   swap of `FluxDatabase.attach_read_snapshot()`. In-flight requests keep
-  their open handles to the previous file.
+  their open handles to the previous file. It polls every
+  `FLUX_ANALYTICS_SNAPSHOT_REFRESH_SECONDS` (default 60) and caches copies in
+  `FLUX_SNAPSHOT_CACHE_DIRECTORY` (instance-local storage preferred).
 - `FluxDatabase.connect(read_only=True)` routes to the attached immutable
   snapshot with **no cross-process lease and no in-process serialization**;
   writes keep the historical lease.
-- Storage backends: private Blob (`FLUX_SNAPSHOT_STORAGE_ACCOUNT_URL`) or a
-  local directory for development.
+- Storage backends: private Blob (`FLUX_SNAPSHOT_STORAGE_ACCOUNT_URL`,
+  container `FLUX_SNAPSHOT_CONTAINER`, default `flux-analytics-snapshots`) or a
+  local directory for development (`FLUX_SNAPSHOT_LOCAL_DIRECTORY`).
 - Worker publishes after each completed synchronization and after each
   data-writing scheduled job (`_with_publication`); manual
-  `python -m api.jobs publish-analytics-snapshot` also exists.
+  `python -m api.jobs publish-analytics-snapshot` also exists. Bursts are
+  coalesced: no publication when the newest approved one is younger than
+  `FLUX_ANALYTICS_SNAPSHOT_MIN_INTERVAL_SECONDS` (default 600; 0 disables).
 - Rollout is config-gated: `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot` plus
-  `FLUX_ANALYTICS_SNAPSHOT_PUBLISH=true`; the default (`direct`) preserves
-  current behavior. Web falls back to direct reads until the first approved
+  `FLUX_ANALYTICS_SNAPSHOT_PUBLISH=true`. When `FLUX_ANALYTICS_SNAPSHOT_MODE`
+  is unset it defaults to `snapshot` on App Service (or `FLUX_ENV=prod`) and to
+  `direct` otherwise. Web falls back to direct reads until the first approved
   publication exists.
 
-Phase 6-7 production cutover completed 2026-07-29: publication version 1
-(1.17 GB) approved in Blob, and the web serves analytical reads from the
-adopted snapshot (`analyticsReadMode: snapshot` in `/api/health`).
-Remaining: removing the direct-read web fallback once snapshot mode has
-soaked.
+Staging, cache, verification and publication-lease rules are in
+`docs/architecture.md`, "Scheduled-job operations".
 
 ## 1.3 PostgreSQL coordination and staged applies (plan Phases 4-5)
 
-Implemented 2026-07-29:
-
 - `OperationalStore.singleton_lease(name)`: session-scoped advisory locks
-  replace all eight per-job file locks (sync worker, cost-history, focus,
+  replace the per-job file locks (sync worker, cost-history, focus,
   telemetry collectors, finops-toolkit, retail-prices); a crashed holder
-  releases automatically. DuckDB development backend falls back to the
+  releases automatically. The DuckDB development backend falls back to the
   historical file lock.
 - Sync claims carry expiring ownership (`claimed_by`, `claim_expires_at`,
   `FLUX_SYNC_CLAIM_LEASE_SECONDS`) heartbeat-extended by stage updates,
   claimed with `FOR UPDATE SKIP LOCKED` on PostgreSQL; `finish_sync`
   validates ownership. Live claims cannot be stolen; expired claims
   recover.
-- The Cost Management request gate moved from a local file to the shared
-  `throttle_state` table (atomic slot claims, monotonic 429 cooldowns).
-- Phase 5 framework in `api/analytics_writer.py`: durable
+- The Cost Management request gate lives in the shared `throttle_state`
+  table (atomic slot claims, monotonic 429 cooldowns), not a local file.
+- Staged-apply framework in `api/analytics_writer.py`: durable
   `analytics_apply_jobs` with idempotency keys and payload checksums,
-  gzip-staged payloads, a registry of per-source appliers, and
-  `apply_pending` under the singleton analytics-writer lease. Duplicate
-  delivery is a no-op; a checksum conflict fails closed; failures retry to
-  a bounded terminal state; payloads survive crashes between staging and
-  apply. The retail-prices collector is the only applier registered. The other
-  collectors (inventory/advisor snapshot, cost history, telemetry, FOCUS,
-  toolkit open data) write DuckDB directly under the writer lease (the
-  PostgreSQL advisory lock). That is the accepted interim design, not a
-  migration in flight; a collector moves to the registry only when it
-  needs staged, idempotent delivery.
+  gzip-staged payloads (`FLUX_ANALYTICS_STAGING_DIRECTORY`), a registry of
+  per-source appliers, and `apply_pending` under the singleton
+  analytics-writer lease. Duplicate delivery is a no-op; a checksum conflict
+  fails closed; failures retry to a bounded terminal state; payloads survive
+  crashes between staging and apply. The retail-prices collector is the only
+  applier registered. The other collectors (inventory/advisor snapshot, cost
+  history, telemetry, FOCUS, toolkit open data) write DuckDB directly under
+  the writer lease (the PostgreSQL advisory lock). That is the intended
+  design; a collector moves to the registry only when it needs staged,
+  idempotent delivery.
 - The deployment quiesce marker deliberately stays file-based: it is a
   pipeline-written deploy-time signal, not database coordination.
 
-## 2. Current DuckDB object inventory
+## 2. Table ownership
 
-The schema currently defined in `api/database.py` includes the following tables.
+DuckDB tables are defined in `api/database.py`; PostgreSQL tables in `api/operational_store.py`.
 
 ### 2.1 Operational / mutable state
 
-These are the strongest candidates for PostgreSQL ownership in the interim architecture:
+Owned by PostgreSQL (DuckDB only in the fallback mode of §1):
 
 - `azure_integration`
 - `sync_runs`
 - `sync_source_runs`
-- `source_sync_state` (stays DuckDB-owned: its lineage commits with the data)
+- `throttle_state`, `cost_management_quota_state`
 - `cost_history_runs`
 - `cost_history_scope_runs`
 - `cost_history_request_attempts`
@@ -163,12 +170,20 @@ These are the strongest candidates for PostgreSQL ownership in the interim archi
 - `intelligence_usage_events`
 - `intelligence_transcript_events`
 - `cost_anomaly_reviews`
+- `analytics_publications`, `analytics_apply_jobs`
+- configuration, review and planning state: budgets, opportunity lifecycle and acknowledgements, allocation, AI,
+  fiscal outlook and planning configuration, virtual tag dimensions/rules/overrides/change sets, remediation tasks,
+  right-sizing boards and plans, commitment optimizer runs and scenarios, VM power state, alert and SLO state.
 
-These tables represent configuration, claims, attempts, throttling, or user/admin mutation state. They are the main reason the current single DuckDB file is acting as both application database and analytical store.
+`source_sync_state` is the exception among coordination tables: it stays DuckDB-owned because its lineage commits
+with the data.
+
+These tables represent configuration, claims, attempts, throttling, or user/admin mutation state. Keeping them out
+of the analytics file is what lets the API and the workers stop competing for one mutable DuckDB file.
 
 ### 2.2 Analytical / append-only state
 
-These are the strong candidates to remain in DuckDB for the interim:
+Owned by DuckDB:
 
 - `resource_snapshots`
 - `cost_snapshots`
@@ -201,225 +216,109 @@ These are the strong candidates to remain in DuckDB for the interim:
 - `inventory_changes`
 - `inventory_change_anomalies`
 - `rightsizing_recommendation_snapshots`
+- `source_sync_state`
 
-These tables are analytical history, derived evidence, or governed reporting inputs. They are consistent with the plan’s instruction to keep DuckDB as the analytical engine.
+These tables are analytical history, derived evidence, or governed reporting inputs.
 
 ### 2.3 Schema ledger / migration bookkeeping
 
 - `schema_migrations`
 
-This table is a special case. It is not product state. It exists to track schema evolution in the current DuckDB-centric implementation. During the PostgreSQL transition, this likely becomes part of the migration toolchain rather than a business-owned runtime table.
+Both stores keep a `schema_migrations` table. It is not product state; it records which schema and data migrations
+(including the §1.1 operational migration) have been applied.
 
-## 3. Initial ownership map
+## 3. Ownership summary
 
-This is the first-pass target ownership map for the interim architecture.
+- **PostgreSQL:** execution state, claim/retry/throttle state, configuration and review state, publication metadata.
+- **DuckDB:** append-only inventory, cost, commitment and FOCUS history; recommendation and anomaly evidence;
+  telemetry summaries and samples; inventory drift and right-sizing results; governed report views and analytical
+  joins; toolkit reference data used in report semantics.
+- **Blob (or local) storage:** immutable snapshot files and staged export artifacts.
 
-### 3.1 PostgreSQL target ownership
+## 4. Access paths
 
-Planned PostgreSQL ownership includes:
-
-- integration configuration;
-- sync request and run coordination;
-- child source claims and retries;
-- throttle and attempt state;
-- Cost Details backfill state;
-- FOCUS import execution metadata;
-- transcript and usage retention metadata;
-- review / moderation state;
-- any future publication metadata required to coordinate DuckDB snapshots.
-
-### 3.2 DuckDB target ownership
-
-Planned DuckDB ownership includes:
-
-- append-only inventory history;
-- append-only cost history;
-- commitment and FOCUS analytical charges;
-- recommendation and anomaly evidence;
-- telemetry summaries and samples;
-- inventory drift and rightsizing results;
-- governed report views and analytical joins;
-- toolkit reference data used in report semantics.
-
-### 3.3 Split ownership
-
-Some concepts will remain split:
-
-- PostgreSQL: execution state, claim/retry state, publication metadata.
-- DuckDB: derived analytical rows and governed report projections.
-- Blob storage: immutable snapshot files and staged export artifacts.
-
-## 4. Access-path inventory
-
-The main repository access paths discovered so far are:
-
-| Module | Current responsibility | Migration relevance |
+| Module | Responsibility | Store |
 |---|---|---|
-| `api/database.py` | DuckDB schema, connection management, persistence helpers | Primary schema source and the first refactor boundary |
-| `api/jobs.py` | Worker execution, source collection, analytics writes | Will split between PostgreSQL coordination and DuckDB apply work |
-| `api/cost.py` | Cost request gating, throttling, retry timing | Candidate for PostgreSQL-backed durable throttle state |
-| `api/synchronization.py` | Sync run orchestration and claim handling | Candidate for PostgreSQL-backed work claims |
-| `api/focus.py` | FOCUS import lifecycle | Split between execution state in PostgreSQL and charges in DuckDB |
-| `api/intelligence.py` | Flux Intelligence storage, response shaping, usage metadata | Candidate for PostgreSQL transcript/usage metadata plus DuckDB analytical views |
-| `api/intelligence_assistant.py` | Assistant response contract and validation | Likely unchanged for the first migration pass |
-| `api/telemetry.py` / `api/telemetry_import.py` | Telemetry collection and staging | Will remain analytical, but run metadata may move |
-| `api/backup.py` / `api/recovery.py` | Backup and restore behavior | Will need post-cutover snapshot and rollback awareness |
-| `api/report_catalog.py` | Governed reporting catalog | Should remain read-mostly and may stay DuckDB-backed initially |
+| `api/database.py` | `FluxDatabase` facade: DuckDB schema, connections, writer lease, persistence helpers, `operational_connect()` | Both |
+| `api/operational_store.py` | `OperationalStore`: PostgreSQL schema, pool, advisory-lock leases | PostgreSQL |
+| `api/operational_migration.py` | One-way copy of operational tables from DuckDB (§1.1) | Both |
+| `api/analytics_snapshot.py` | `SnapshotPublisher`, `AnalyticsSnapshotManager` (§1.2) | DuckDB + Blob, metadata in PostgreSQL |
+| `api/analytics_writer.py` | Staged-apply registry (§1.3) | PostgreSQL jobs, DuckDB applies |
+| `api/jobs.py` | Worker execution, source collection, analytics writes | PostgreSQL coordination, DuckDB writes |
+| `api/cost.py` | Cost request gating, throttling, retry timing | PostgreSQL `throttle_state` |
+| `api/synchronization.py` | Sync run orchestration and claim handling | PostgreSQL claims |
+| `api/focus.py` | FOCUS import lifecycle | Run state in PostgreSQL, charges in DuckDB |
+| `api/intelligence.py` | Flux Intelligence storage, response shaping, usage metadata | Transcripts/usage in PostgreSQL, analytical views in DuckDB |
+| `api/telemetry.py` / `api/telemetry_import.py` / `api/telemetry_store.py` | Telemetry collection, staging and lineage | DuckDB |
+| `api/backup.py` / `api/recovery.py` | Backup and restore | Approved snapshots double as the analytical backup tier |
+| `api/report_catalog.py` | Governed reporting catalog | DuckDB (read-mostly) |
 
-## 5. Immediate migration implications
+## 8. Verifying a deployment
 
-The discovery pass points to three high-value boundaries:
+- `GET /api/health` reports `operationalDatabase: postgres`, `database: duckdb` and, in snapshot mode,
+  `analyticsReadMode: snapshot`.
+- `analytics_publications` has at least one `approved` row, and `/api/health` reports the adopted version as `analyticsSnapshotVersion`.
+- `/api/operations/health` shows pool metrics (`pool_metrics()`, including `droppedIdle`) and no queue backlog.
+- After the §1.1 migration, the JSON output lists every expected table with matching row counts.
+- The test suite runs PostgreSQL-backed tests when `FLUX_TEST_POSTGRES_URL` is set (`scripts/ci_postgres.py` in CI);
+  without it they are skipped.
 
-1. **Operational coordination boundary**  
-   Move claims, retries, and throttle state out of DuckDB first so API and workers stop competing on the same mutable file.
+## 9. Operational connection pool
 
-2. **Analytics apply boundary**  
-   Keep analytic rows in DuckDB, but make the writer the only process that mutates the analytics file.
+Opening a new `pg8000` connection per call costs a full TLS handshake and authentication round trip, and the hot
+read paths fan out into several helpers. Two measures keep operational reads cheap.
 
-3. **Snapshot boundary**  
-   Add immutable snapshot publication and local read-only snapshot loading after the operational split is in place.
-
-## 6. Suggested next implementation step
-
-The next safe code step is to introduce storage abstractions so current services can be redirected without changing API behavior:
-
-- `OperationalStore` for PostgreSQL-backed coordination state;
-- `AnalyticsStore` for DuckDB-backed analytical writes and reads;
-- `AnalyticsSnapshotManager` for publish/download/swap behavior.
-
-That gives the codebase a seam for migration without forcing a full cutover in one change.
-
-## 7. Open discovery items
-
-These remain to be mapped in detail:
-
-- exact call sites for every table in `api/database.py`;
-- all worker claim/retry transitions in `api/jobs.py` and `api/synchronization.py`;
-- the precise FOCUS import write path and any manifest dependencies;
-- the transcript and usage retention lifecycle for Flux Intelligence;
-- whether any current review or admin state is persisted outside `api/database.py`;
-- the exact rollout order for PostgreSQL migrations and feature flags.
-
-## 8. Validation baseline
-
-Before changing runtime behavior, the following baseline should remain green:
-
-- backend unit tests;
-- frontend lint and browser smoke tests;
-- authenticated Reader/Admin flow coverage;
-- current DuckDB hardening tests.
-
-Those tests establish that the migration starts from a known good state.
-
-## 9. Post-cutover performance remediation
-
-After the operational control plane moved to PostgreSQL, the dashboard became
-noticeably slow to load. Root-cause analysis identified the read path, not the
-migration itself, as the bottleneck.
-
-### Finding
-
-`OperationalStore.connect()` opened a **brand-new `pg8000` connection on every
-call** — full TLS handshake plus authentication round-trip, 30s timeout, no
-pooling, no caching. The hot read paths fan out into several helpers that each
-opened their own connection:
-
-| Request | Operational connections opened (sequential) |
-|---|---|
-| `GET /api/overview` | `latest_sync` (2) + `source_freshness` (1) + `cost_reconciliation` → `integration` (1) + attempt rows (1) ≈ **5** |
-| `GET /api/operations/health` | `source_freshness` (1) + `cost_reconciliation` (2) + `latest_sync` (2) + queue query (1) ≈ **6** |
-
-Each connection paid the full TLS+auth cost serially, and the admin overview
-poll (`frontend/src/App.tsx`) re-fires `operationalHealth` every 2.5s during a
-sync, multiplying the effect.
-
-### Remediation
-
-1. **Connection pool.** `OperationalStore` now maintains a bounded pool (default
+1. **Connection pool.** `OperationalStore` maintains a bounded pool (default
    8, configurable via `FLUX_OPERATIONAL_POOL_SIZE`) backed by a LIFO queue and
    a capacity semaphore. Connections are validated on checkout with a `SELECT 1`
-   ping and discarded/recreated when stale; read-only transactions are rolled
-   back before release so the next caller receives a clean connection. Idle
-   connections are reused instead of re-handshaking. (`api/operational_store.py`)
+   ping (skipped for connections idle less than 30 s) and discarded/recreated
+   when stale; read-only transactions are rolled back before release so the
+   next caller receives a clean connection. Idle connections are reused instead
+   of re-handshaking. (`api/operational_store.py`)
 
-2. **Batched operational reads.** `latest_sync()` now fetches the latest sync run
-   and its source runs in a single query (LEFT JOIN) instead of two sequential
-   connections. `overview()`, `operational_health()`, `cost_reconciliation()`,
-   `source_freshness()`, and `integration()` accept an optional shared
-   `_operational_db` connection; the two dashboard endpoints open **one**
+2. **Batched operational reads.** `latest_sync()` fetches the latest sync run
+   and its source runs in a single query (LEFT JOIN). `overview()`,
+   `operational_health()`, `cost_reconciliation()`, `source_freshness()`,
+   `latest_sync()` and `integration()` accept an optional shared
+   `_operational_db` connection; the two dashboard endpoints
+   (`GET /api/overview`, `GET /api/operations/health`) open **one**
    operational connection and thread it through every helper instead of each
-   helper opening its own. (`api/database.py`)
+   helper opening its own. (`api/database.py`) Threading one connection also
+   avoids a helper opening a second connection while the caller already holds
+   one, which deadlocks when both wait on the same lock.
 
-### Effect
-
-- Per-request TLS+auth round-trips drop from ~5–6 to **1** on the two hot
-  endpoints; remaining reads reuse the pooled connection.
-- The 2.5s admin poll no longer re-handshakes on every tick.
-- Standalone callers (jobs, sync, individual endpoints) are unchanged in shape
-  and benefit from the pool transparently.
-
-### Validation
-
-- `python -m unittest discover -s tests -v` — 135 passed, 5 skipped (PostgreSQL
-  integration tests require `FLUX_TEST_POSTGRES_URL`).
-- `frontend && npm run lint` — clean.
-
-### Remaining
-
-- Throttle the `operationalHealth` poll to a slower cadence than the cheap
-  `overview` poll (still tracked, not in this change).
-- Add connection-pool metrics to the operational health center if needed.
+Standalone callers (jobs, sync, individual endpoints) use the pool
+transparently. The administration overview polls `operationalHealth` every
+2.5 s during a sync, so per-request connection cost matters there.
 
 ## 10. DuckDB analytical query materialization
 
-### Finding
+The current-state projections are computed with `arg_max(snapshot_id, observed_at)` over `source_sync_state` and
+the snapshot tables. As views, they recompute on every reference, and the report and overview queries reference
+`resources_current` many times per request (`cost_report` 8+, `overview` 10+), so read time grows with snapshot
+history. The four hottest projections are therefore materialized.
 
-A Chrome DevTools performance trace of the Reports page (captured before the
-connection-pool fix was live) showed three endpoints taking ~96 seconds each,
-with TTFB ≈ total — 100% server processing in DuckDB, 0% network transfer:
-
-| Endpoint | TTFB | Total |
-|---|---|---|
-| `/api/reports/cost` | 96.6s | 96.9s |
-| `/api/reports/workload` | 96.3s | 96.3s |
-| `/api/reports/governance` | 95.4s | 95.5s |
-
-The connection-pool fix (§9) does not affect these endpoints — they read only
-DuckDB analytical tables, not the PostgreSQL control plane.
-
-### Root cause
-
-The four hottest "current" projections — `resources_current`,
-`costs_current`, `commitment_costs_current`, and `policy_posture_current` —
-were **non-materialized VIEWs**. Each recomputed `arg_max(snapshot_id,
-observed_at)` window functions over `source_sync_state` + snapshot tables on
-every reference. `cost_report` alone references `resources_current` 8+ times
-per request; `overview` references it 10+ times. Additionally,
-`daily_cost_history` had no sargable index for the `cost_type` + date-range
-filter pattern used by `cost_report`.
-
-### Remediation
-
-1. **Materialized tables.** The four hot views are now `CREATE TABLE` (not
-   `VIEW`). All existing `SELECT ... FROM resources_current` queries hit a
-   pre-computed table instead of recomputing the window function each time.
-   The remaining 10 `*_current` views stay as views (cold/compute-side paths).
-   (`api/database.py`)
+1. **Materialized tables.** `resources_current`, `costs_current`,
+   `commitment_costs_current` and `policy_posture_current` are tables, not
+   views. The remaining `*_current` projections stay as views (cold/compute-side
+   paths). (`api/database.py`)
 
 2. **Automatic refresh.** `store_snapshot` calls `_refresh_after_snapshot()`
    after commit, rebuilding only the affected tables (inventory →
    `resources_current`, costs → `costs_current`, commitment →
    `commitment_costs_current`). `store_policy_posture` rebuilds
    `policy_posture_current` after commit. `init()` calls
-   `_refresh_materialized_tables_internal()` to populate on startup.
-   (`api/database.py`)
+   `_refresh_materialized_tables_internal()` to populate on startup, and the
+   web lifespan calls `refresh_current_views()` outside snapshot mode (§1).
+   Published snapshots carry the materialized tables built by the writer.
 
-3. **Migration-safe.** Existing databases with the old VIEWs are migrated
+3. **Migration-safe.** A database that still has the old VIEWs is migrated
    automatically: `init()` checks `information_schema.tables.table_type` and
-   drops any VIEW before creating the TABLE. Verified with a two-phase test
-   (create old DB → re-init → tables created correctly).
+   drops any VIEW before creating the TABLE. Schema initialization creates
+   missing `*_current` tables with `CREATE ... IF NOT EXISTS` and never issues
+   `CREATE OR REPLACE TABLE` over the snapshot history at init.
 
-4. **Sargable indexes.** Added:
+4. **Sargable indexes.**
    - `idx_daily_cost_history_type_sub_date` on
      `daily_cost_history(cost_type, subscription_id, usage_date)` — the
      `cost_report` filter pattern.
@@ -429,62 +328,15 @@ filter pattern used by `cost_report`.
    - `idx_policy_posture_snapshots_snapshot` on
      `policy_posture_snapshots(snapshot_id)`.
 
-### Expected effect
+The PostgreSQL pool (§9) does not affect these endpoints; the reports read only DuckDB analytical tables.
 
-- The 96-second Reports-page queries should drop to single-digit seconds:
-  each `resources_current` reference is now a table scan (or index lookup)
-  instead of a window-function recomputation over the full snapshot history.
-- `cost_report`'s `daily_cost_history` scans use the index instead of a full
-  table scan.
-- `overview` benefits from the same materialization (10+ `resources_current`
-  references per request).
+### Deployment requirements for the DuckDB file
 
-### Validation
-
-- `python -m unittest discover -s tests -v` — 135 passed, 5 skipped.
-- Migration test: old DB with VIEWs → re-init → tables created correctly.
-- Round-trip test: `store_snapshot` → materialized tables immediately
-  populated and readable.
-- `frontend && npm run lint && npm run build` — clean.
-
-### Note on deployment
-
-The CI/CD pipeline Build stage passes with these changes. The Deploy stage
-had a pre-existing Kudu ZIP Deploy failure (runs 292–307, all commits since
-7/27) caused by the DuckDB file being inside `/home/site/wwwroot/data/` —
-ZIP Deploy rsync cannot overwrite files locked by the running Python process.
-Fixed by migrating DuckDB to `/home/data/flux.duckdb` (persistent storage
-outside wwwroot) and enabling `WEBSITE_RUN_FROM_PACKAGE=1` so Kudu mounts
-the ZIP read-only without extraction/rsync (commit `80c84ac`).
-
-### Recurring DuckDB corruption and exact-version pin
-
-Five DuckDB corruption incidents occurred in five days (2026-07-26 through
-2026-07-31), each with a different internal error signature (`Failed to load
-metadata pointer`, `invalid node type for TransformToDeprecated: 53`,
-`Failed to create checkpoint ... No such file or directory`). Root cause: the
-floating DuckDB version range (`>=1.3,<1.5`) let consecutive pipeline deploys
-independently re-resolve to whatever patch build satisfied it at that build's
-`pip install` time, so different engine builds wrote and checkpointed the same
-on-disk file. Fixed by exact-pinning to `duckdb==1.4.5` in `requirements.txt`
-(commit `a5bd787`).
-
-### Lifespan refresh and operational-flag bypass
-
-Commit `1204bef` added `database.refresh_current_views()` to the FastAPI
-lifespan, called after `init()` regardless of `FLUX_OPERATIONAL_DATABASE_ENABLED`.
-When that flag is `true` (production), `init()` is skipped entirely — so the
-materialized `*_current` tables were never created, and the overview fell back
-to expensive non-materialized VIEWs over the full snapshot history (~104s per
-request). The lifespan-level refresh is best-effort (wrapped in try/except) so
-the app starts even if DuckDB is corrupted or locked.
-
-### DuckDB connection deadlock fix
-
-Commit `b6d5091` fixed a deadlock where `overview()` opened a read-only DuckDB
-connection (acquiring the cross-process writer lock) and then called
-`source_freshness()` which opened a second read-only connection, deadlocking
-on the same lock. The fix ensures `source_freshness()`, `cost_reconciliation()`,
-and `latest_sync()` accept an optional shared `_operational_db` connection,
-and the overview threads one operational connection through all sub-calls
-instead of each opening its own.
+- **Keep the database outside the deployed package.** On App Service the file lives at `/home/data/flux.duckdb`
+  (`FLUX_DUCKDB_PATH`), not under `/home/site/wwwroot`, and `WEBSITE_RUN_FROM_PACKAGE=1` mounts the package
+  read-only. ZIP Deploy's rsync cannot overwrite files the running process holds open.
+- **Exact-pin DuckDB.** `requirements.txt` pins `duckdb==1.4.5`. A version range lets consecutive deploys resolve
+  different patch builds, and different engine builds writing and checkpointing the same file corrupt it.
+- **Checkpoint before copying.** Copy or back up the file only after `CHECKPOINT` under the writer lease; a copy
+  taken with a dirty WAL is unusable. Rill or any second process opening the live file contends for
+  `writer.lock` / WAL; point it at a published snapshot instead.

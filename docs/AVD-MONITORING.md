@@ -1,28 +1,28 @@
 # Azure Virtual Desktop monitoring
 
-Status: **in build** (2026-09-18). Delivery is five pull requests:
+Flux collects Azure Virtual Desktop (AVD) inventory and diagnostics and presents them on the **Virtual Desktop** page:
 
-| PR | Scope | State |
-|---|---|---|
-| 1 | Collection: inventory, diagnostics discovery, Log Analytics streams, DuckDB storage, WebJob `flux-avd` | #58 |
-| 2 | Reader API and the **Virtual Desktop** page with the AVD Insights tabs (Overview, Connection Reliability, Diagnostics, Performance, Session Hosts, Users, Utilization, Clients) plus Health & coverage | #59 |
-| 3 | Cost & efficiency: cost per host pool / user / session-hour, excess host-hours and their compute cost, peak hosts on vs needed, scaling-plan gaps, user showback | #60 |
-| 4 | Intelligence: plain-English error guidance, AVD findings on Opportunities, the Ask Flux `get_virtual_desktop` tool, semantic models for the SQL console | #61 |
-| 5 | Session host performance from the baseline Azure Monitor Agent rule's workspace, with no new data collection rule | this change |
+- Collection: inventory, diagnostics discovery, Log Analytics streams, DuckDB storage, WebJob `flux-avd`.
+- The **Virtual Desktop** page with the AVD Insights tabs (Overview, Connection Reliability, Diagnostics, Performance,
+  Session Hosts, Users, Utilization, Clients) plus Health & coverage.
+- Cost & efficiency: cost per host pool / user / session-hour, excess host-hours and their compute cost, peak hosts on
+  vs needed, scaling-plan gaps, user showback; and the whole-estate cost view.
+- Intelligence: plain-English error guidance, AVD findings on Opportunities, the Ask Flux `get_virtual_desktop` tool,
+  semantic models for the SQL console.
+- Session host performance from a baseline Azure Monitor Agent rule's workspace, with no new data collection rule.
 
 AVD Insights is the Azure portal workbook over the same Log Analytics data. Flux reads that data, joins it to inventory,
-cost and VM telemetry, and keeps 13 months of history. Log Analytics keeps 30 days in this estate. Flux is a
+cost and VM telemetry, and keeps 13 months of history; Log Analytics workspaces commonly keep only 30 days. Flux is a
 report and trend tool, not a real-time console: data is collected every 2 hours and becomes visible after the next snapshot
 publication (at most about 6 hours). Real-time alerting stays with Azure Monitor alerts.
 
-## Decisions (2026-09-18)
+## Design choices
 
-| Topic | Decision |
+| Topic | Choice |
 |---|---|
 | Storage | DuckDB (analytical plane), so the report, semantic layer and Ask Flux read it from the published snapshot. |
 | User names | Stored as UPNs for per-user drill-down; visible to every Flux reader, as AVD Insights' Users tab is to anyone with Log Analytics Reader. |
-| Host performance | Flux's existing VM telemetry **and** the AVD Insights performance counters (requires the data collection rule below). |
-| Delivery | Five PRs, collection first. |
+| Host performance | Flux's existing VM telemetry **and** the Log Analytics performance counters (see Prerequisites). |
 
 ## What is collected
 
@@ -65,46 +65,42 @@ rows, 35 days for inventory runs.
 
 ## Prerequisites (one-time, outside Flux)
 
-1. **Log Analytics Reader (granted 2026-09-18)** for the Flux App Service identity (`FluxFinOps` system-assigned,
-   principal `0b0fe63c-4e58-4ea9-a3d3-ca89058b2c50`) on each AVD workspace. A workspace discovered later without
-   the grant reports `forbidden` on Health & coverage, with the command below. The workspaces discovered that day:
-
-   | Workspace | Resource group | Subscription |
-   |---|---|---|
-   | prod-avd-westus3-logs | prod-avdds-westus3-rg | d338c41c-e62b-4742-a3fc-134b099c68a3 |
-   | prod-vdi-uksouth | prod-vdi-uksouth-rg | 1a46d78a-4891-4e05-a99e-1edf6c49cd85 |
-   | dev-avd-westus3-logs | dev-avdds-westus3-rg | 1931954b-1cd6-4470-ac03-f5fc5c900c70 |
-   | LZ-LAW-LZ-CORP | LZ-RG-LANDINGZONE | 9c6b6f9d-3ee5-4c5c-ae25-a17027f58b7c |
-   | AVDWS | VDI | 84dcb38d-6eef-4abd-a8e4-6c33727073a5 |
+1. **Log Analytics Reader** for the Flux App Service identity on each Log Analytics workspace the host pools send
+   diagnostics to. A workspace without the grant reports `forbidden` on Health & coverage, with the command to fix it:
 
    ```bash
-   az role assignment create --assignee-object-id 0b0fe63c-4e58-4ea9-a3d3-ca89058b2c50 --assignee-principal-type ServicePrincipal --role "Log Analytics Reader" --scope <workspace ARM id>
+   az role assignment create --assignee-object-id <Flux identity principal id> --assignee-principal-type ServicePrincipal --role "Log Analytics Reader" --scope <workspace ARM id>
    ```
 
-2. **Diagnostic settings (done 2026-09-18).** A pooled host pool with a scaling plan also needs the host pool
-   category `AutoscaleEvaluationPooled`; the scaling plan's own `Autoscale` category feeds a different table.
-   - `prod-fast-westus3`, `Prod-PV-WestUS3` and `prod-rst-westus3` sent none. They now send to `prod-avd-westus3-logs`
-     with the westus3 pools' categories plus `AutoscaleEvaluationPooled`.
-   - `AutoscaleEvaluationPooled` was added on `ek-hp-02`, `prod-wfh-westus3` and `CorpAVD-Pool1`, plus `NetworkData` on
-     `CorpAVD-Pool1`.
-   - Every other pool already sends `allLogs`.
-   - Health & coverage lists any pool that drifts from this.
+2. **Diagnostic settings** on every host pool, sending to a Log Analytics workspace either the category group
+   `allLogs` or these categories (`api/avd.py` `HOST_POOL_CATEGORIES`):
 
-3. **Performance counters: no new rule needed.** On 2026-09-18, 107 of the 110 session hosts already ran the
-   baseline Azure Monitor Agent rule `prod-ama-windows-baseline-dcr`. It sends `Processor(_Total)`, `Available MBytes` and
-   `PhysicalDisk(_Total)` queue length every 60 s to `prod-monitoring-westus3-law`, about 4 MB per VM per day.
+   | Category | Feeds |
+   |---|---|
+   | `Connection` | connections, reliability and users |
+   | `Error` | connection errors |
+   | `Checkpoint` | sign-in and connection timings |
+   | `AgentHealthStatus` | session host health |
+   | `NetworkData` | round-trip time and bandwidth |
+   | `AutoscaleEvaluationPooled` | scaling plan evaluations |
+
+   `AutoscaleEvaluationPooled` is required only on a pooled host pool with a scaling plan; the scaling plan's own
+   `Autoscale` category feeds a different table. Health & coverage lists any pool that sends no diagnostics or misses a
+   required category.
+
+3. **Performance counters: no new rule needed** when the session hosts already run a baseline Azure Monitor Agent
+   data collection rule that sends `Processor(_Total)`, `Available MBytes` and `PhysicalDisk(_Total)` queue length.
    - `host_perf` reads that workspace for the session hosts only (`FLUX_AVD_PERF_WORKSPACE_IDS`, default the AMA
-     workspace in `FLUX_LOG_ANALYTICS_WORKSPACE_ID`). The Flux identity already has Log Analytics Reader there for
-     right-sizing.
-   - Only **user input delay** needs the AVD Insights rule. That rule sends about 150 MB per VM per day (measured), or
-     roughly 1,100–1,200 USD a month across all session hosts, so it was not deployed.
-   - The existing UK South AVD Insights rule, `microsoft-avdi-uksouth`, is associated with 55 hosts, but only
-     `prod-infsys-0` has sent data, and not since 2026-09-16.
-   - See [Estimate AVD Insights costs](https://learn.microsoft.com/en-us/azure/virtual-desktop/insights-costs).
+     workspace in `FLUX_LOG_ANALYTICS_WORKSPACE_ID`). The Flux identity needs Log Analytics Reader there, which
+     right-sizing already requires.
+   - Only **user input delay** needs the AVD Insights data collection rule, which ingests considerably more per
+     session host. See [Estimate AVD Insights costs](https://learn.microsoft.com/en-us/azure/virtual-desktop/insights-costs)
+     before deploying it.
+   - Health & coverage shows perf-counter coverage per host.
 
 ## Settings
 
-All optional; the defaults are what production uses, so none is in the deploy workflows' settings lists.
+All optional.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -123,13 +119,16 @@ python -m api.jobs avd
 
 By hand the job publishes a snapshot afterwards. The WebJob does not: the sync worker and `flux-disk-tiering` publish at
 least every 6 hours, and a full copy of the analytical database every 2 hours for this source alone is not worth it.
-The first production run backfills 30 days for every workspace, which is several hundred queries and roughly 20–40
-minutes. It prints progress per window, so the Kudu idle watchdog is not tripped.
+The first run backfills 30 days for every workspace in 24-hour windows, so on a large estate it issues several hundred
+queries and can take tens of minutes. It prints progress per window, so the Kudu idle watchdog is not tripped.
 
-Dry run against production on 2026-09-18 (read-only in Azure, local database, 2-day backfill): 21 host pools, 110 session
-hosts, 30 application groups, 23 AVD workspaces, 10 scaling plans, 5 Log Analytics workspaces. Stored: 3,527
-connections, 1,493 errors, 2,450 host-hours and 2,592 autoscale evaluations. A second run changed no counts and created
-no duplicates.
+### Verifying a deployment
+
+1. Run the job once by hand and check `/api/telemetry/status` for source `avd`.
+2. Health & coverage: no workspace `forbidden`, no host pool without diagnostics or missing a required category, every
+   stream's checkpoint advancing, perf-counter coverage for the session hosts.
+3. Run the job a second time: counts change only by new data, and no duplicate rows appear.
+4. Every tab answers with data rather than `status: not_collected` once its categories are enabled.
 
 ## The Virtual Desktop page
 
@@ -154,8 +153,6 @@ reliability, errors, performance, session-hosts, users, utilization, clients, co
 `hostPools` and `subscriptions` (comma separated), plus `/api/avd/users?search=` and `/api/avd/users/detail?user=`.
 Logic in `api/avd_report.py`; a tab whose tables are missing or empty answers `status: not_collected`, never zeros.
 
-Against the 7-day production dry run each payload builds in under a second (the largest, Overview, ~0.8 s).
-
 ## Cost & efficiency
 
 The **Cost & efficiency** tab (`GET /api/avd/cost`, `api/avd_cost.py`, method `avd_cost_v1`) answers what AVD costs,
@@ -165,8 +162,8 @@ per what, and how much of it carried no work.
   and NICs (`raw_json.attachedVmId`) attached to it. The window is the last `days` complete billed days, ending at the
   newest day **every** one of those subscriptions has cost history for, capped at the latest finalized day
   `costs_current` reports. Sources differ in freshness -- a FOCUS-export subscription trails the Query API by about a
-  day -- and coverage below is all-or-nothing, so ending on the fastest subscription's newest day left a slower one
-  uncovered in every window and its pools permanently unpriced (2026-09-19, `CorpAVD-Pool1`). A subscription more than
+  day -- and coverage below is all-or-nothing, so a window ending on the fastest subscription's newest day would leave
+  a slower one uncovered in every window and its pools permanently unpriced. A subscription more than
   `avd_cost.LAG_TOLERANCE_DAYS` (7) behind does not drag the window back; it is reported uncovered instead.
   Amortized cost (reservations spread over their term) is the headline, with billed cost beside it, split into
   compute, storage and network.
@@ -187,23 +184,21 @@ per what, and how much of it carried no work.
   and the limitations name it.
 - **Peak on / needed** is the hosts on and needed in the pool's busiest hour: a direct read of consolidation headroom.
 - **User showback** splits each pool's amortized cost by the user's share of its session hours (top 100).
-- **Hosts the register does not list** (`avd_cost_v2`, 2026-09-20). Autoscale that creates and deletes hosts leaves
-  the session host register showing only what exists at collection time: a weekend snapshot showed the UK South
-  full-desktop pool's always-on base (`prod-erpfd-0..29`) and none of the thirty hosts (`prod-erpfd-30..60`) that had
-  run all week, so the pool read $134 for a month that cost $3,900. Each pool's hosts are now the union of the
-  register, every host that sent a heartbeat in the window (its VM id from the heartbeat, or built from the pool's
-  resource group and the host's short name), and every VM billed in the pool's resource groups whose name carries the
-  same stem as its hosts (`prod-erpfd-` + a number). Disks and NICs of hosts that no longer exist are matched by name
-  (`<vm>_osdisk_…`, `<vm>-nic`; the longest VM name wins, a bare digit suffix of at most three characters is the
-  portal's NIC naming). The pool row reports `hostsSeen`, `hostsUnregistered` and `unregisteredCost`, the limitations
-  name the pools, and `monthlyCost` / `annualCost` scale the window to 365 days.
+- **Hosts the register does not list** (`avd_cost_v2`). Autoscale creates and deletes hosts, so the session host
+  register alone shows only what exists at collection time and misses hosts that ran during the window. Each pool's
+  hosts are therefore the union of the register, every host that sent a heartbeat in the window (its VM id from the
+  heartbeat, or built from the pool's resource group and the host's short name), and every VM billed in the pool's
+  resource groups whose name carries the same stem as its hosts (`<prefix>-` + a number). Disks and NICs of hosts that
+  no longer exist are matched by name (`<vm>_osdisk_…`, `<vm>-nic`; the longest VM name wins, a bare digit suffix of
+  at most three characters is the portal's NIC naming). The pool row reports `hostsSeen`, `hostsUnregistered` and
+  `unregisteredCost`, the limitations name the pools, and `monthlyCost` / `annualCost` scale the window to 365 days.
 
 ## Estate cost
 
 The **Estate cost** tab (`GET /api/avd/estate?days=&hostPools=&subscriptions=&headroom=`, `api/avd_estate.py`,
 method `avd_estate_v1`) answers what the whole estate costs, per pool and shared, per month and per year. The pool
-view is a third of the bill (2026-09-20: $12,131 of $27,926 per 30 days); the rest is profile storage, diagnostics
-accounts, images, vaults and workspaces that no host carries.
+view covers only the hosts and what is attached to them; profile storage, diagnostics accounts, images, vaults and
+workspaces that no host carries can be a large share of the bill.
 
 - **Scope.** The pools from `avd_cost.build_cost_detail`; every resource billed in the resource groups their hosts
   live in that no pool claimed, bucketed by type (`BUCKETS`: unregistered hosts, profile storage, other storage,
@@ -216,9 +211,9 @@ accounts, images, vaults and workspaces that no host carries.
   `MAX_ACCOUNTS`) into `avd_profile_shares`. An account is profile storage when a share or the account is named for
   it (`fslogix`, `profile`, `remoteapp`, `avd`, `vdi`, …). It is attributed to pools by, in order: a hand-set
   virtual tag `avd-pool` (pool names or ids, `;`-separated); the resource group holding a pool's hosts; a share or
-  account name carrying a pool's distinguishing token (`fslogix-infosys` → `prod-infosys-eastus`), preferring pools in
-  the account's region. Its cost splits across those pools by their users. An unattributed account is counted in the
-  estate, left out of every pool, and listed as a tag waiting to be set.
+  account name carrying a pool's distinguishing token (for example `fslogix-sales` → `prod-sales-eastus`), preferring
+  pools in the account's region. Its cost splits across those pools by their users. An unattributed account is counted
+  in the estate, left out of every pool, and listed as a tag waiting to be set.
 - **Right-sizing.** Premium shares bill on provisioned capacity. The saving for an account is provisioned less
   `max(100 GiB, used × 1.3)` at the account's own cost per provisioned GiB, capped at the premium list rate
   ($0.20/GiB/month) so an account whose bill is mostly transactions is not credited with a capacity saving.
@@ -229,11 +224,11 @@ accounts, images, vaults and workspaces that no host carries.
 - **Per pool**: direct cost (hosts, disks, NICs, including unregistered hosts), attributed profile storage, total,
   per month, per year, per user per month, excess. **Summary**: total, pools, shared, reductions, optimised and
   planning, each as window / monthly / annual.
-- The **Utilization** tab gained a **demand profile** (`report.demand_profile`): peak, p99, p95, p90, median and mean
+- The **Utilization** tab has a **demand profile** (`report.demand_profile`): peak, p99, p95, p90, median and mean
   of active, disconnected and occupied (active + disconnected) sessions over the window's hours, weekday and weekend
   daily peaks, and a licence curve -- for each candidate licence count, the hours per 30 days the cap would have been
   exceeded on active sessions and on occupied desktops. A disconnected session holds its desktop until sign-out, so a
-  product licensed per occupied desktop is sized on the larger figure (2026-09-20: 391 active against 497 occupied).
+  product licensed per occupied desktop is sized on the larger figure.
 - **Three-year scenarios** on the tab are planning assumptions kept in the browser (Windows 10 ESU per device less the
   AVD allowance, a hardware refresh, months at today's rate before optimisation, an annual decline once endpoints are
   refreshed); they are computed from the measured run rate and the planning figure and never stored server-side.
@@ -272,7 +267,7 @@ Each code has a category, an owner, what it means and what to check first, plus 
 | Session host / pool configuration | AVD platform team | `ResourceNotFound` (a deleted VM still registered), `ConnectionFailedAdErrorNoSuchMember`, `ConnectionFailedNoHealthyRdshAvailable` |
 | Azure Virtual Desktop service | Microsoft | `ServiceError = TRUE`, `ConnectionFailedIncorrectGatewayInstance` |
 
-The codes seen in production have their own entries. Any other code falls back to its family, decided by source
+Common codes have their own entries. Any other code falls back to its family, decided by source
 (FSLogix), ServiceError, then its name, and is labelled "No specific guidance yet" rather than presented as understood.
 The category cards at the top of the tab show where the errors come from and filter the tables. The same
 categorisation is available in SQL as `semantic_avd_errors.error_category`, generated from the same table, so the two

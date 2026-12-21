@@ -1641,8 +1641,8 @@ def _recommendations(
     # -- the WHOLE portfolio's monthly savings -- so a plan with N purchase
     # lines showed N times the true figure. These rows render as a per-row
     # column in the "Purchase plan" table and are written per-row into the
-    # approved purchase-manifest CSV, where a human totals the column. A
-    # 4-line blended plan saving $40,000/month summed to $160,000/month.
+    # approved purchase-manifest CSV, where a human totals the column, so a
+    # 4-line plan read four times its real saving.
     #
     # Savings are attributed in proportion to each line's own committed cost,
     # which is deterministic and sums back to the portfolio total.

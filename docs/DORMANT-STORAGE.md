@@ -4,11 +4,9 @@ Implementation: `api/storage_audit.py` (classification, pure), `api/storage_audi
 
 ## Why
 
-While costing AVD on 2026-09-20 two storage accounts turned up in the `vdi` resource group of **Contoso Prod**, `vdistdiagexample` and `vdistdiagexample`, holding **20.3 TiB of Windows Azure Diagnostics table data** written between July 2021 and September 2023. No VM referenced them, they had **zero transactions in 14 days**, and they cost **$919 per 30 days — about $11,200 a year**. Nothing in a normal cost review flagged them, and the AVD report had quietly attributed the cost to virtual desktops.
+Storage that nothing uses keeps billing, and a normal cost review does not flag it: a storage account full of old diagnostics data, an orphaned disk or snapshot, an empty vault. The audit finds those resources and states the evidence for each verdict. Two rules shape it:
 
-Two lessons shaped this feature:
-
-1. **Capacity hides in the wrong service.** `BlobCapacity` read 0 on both accounts; the data was in **table** storage. An audit that checks blobs only misses it entirely, so every account is measured in all four services (blob, table, queue, file).
+1. **Capacity can hide in any service.** Diagnostics data can sit in table storage while `BlobCapacity` reads 0, so every account is measured in all four services (blob, table, queue, file).
 2. **Dormant needs positive evidence.** No traffic, *and* nothing referencing it, *and* capacity actually measured. Where the evidence is incomplete the verdict is `suspect`, and the row names what is missing. Absence of a tag proves nothing.
 
 ## What it classifies
@@ -16,7 +14,7 @@ Two lessons shaped this feature:
 | Class | Dormant when | The trap it avoids |
 |---|---|---|
 | Storage accounts | No transactions in 14 days, nothing references it, capacity measured in all four services | Data in tables while blobs read zero; **premium** accounts report transactions per service, so an account-scope zero is silence, not idleness (`transactions_measurable`) |
-| Unattached disks | Unattached, and for a Site Recovery seed or replica disk, no VM matching its source name exists | ASR seed and replica disks are unattached **by design**. Azure writes `asrseeddisk-<vm8>-<vm8>-<guid>`, truncating the VM name to 8 characters and swapping hyphens for underscores — matching literally reported 337 orphans in an estate that had 18 |
+| Unattached disks | Unattached, and for a Site Recovery seed or replica disk, no VM matching its source name exists | ASR seed and replica disks are unattached **by design**. Azure writes `asrseeddisk-<vm8>-<vm8>-<guid>`, truncating the VM name to 8 characters and swapping hyphens for underscores, so a literal name match reports most of them as orphans |
 | Disk snapshots | Older than 30 days and the disk (or snapshot) it was taken from no longer exists | An old snapshot of a disk that still exists may be a deliberate restore point, so after 90 days it is `suspect`, not dormant. Snapshots in `AzureBackupRG_*`, named `AzureBackup_*` or tagged by Azure Backup are `live`: the backup policy expires them. An unread disk list, an unknown creation time or an import from a VHD is `suspect` |
 | Restore point collections | Its VM no longer exists and Azure Backup did not create it | An Azure Backup collection whose VM is gone may be data retained on purpose after "stop protection, retain data", so it is `suspect` and says to check the vault |
 | Recovery Services vaults | No protected items | A vault with items that are all stale is `suspect`, not dormant: the sources may have been deleted, which is worth knowing but is not proof |
@@ -30,7 +28,7 @@ Verdicts are `dormant`, `suspect` and `live`. `live` rows are stored too, with t
 
 - **Inventory** from Resource Graph, one single-line query per class. A multi-line query string is truncated by some clients and `summarize` does not always survive, so the job aggregates locally.
 - **Metrics** from the regional `metrics:getBatch` endpoint, 50 resources per call, the same path `disk_tiering_collector` uses. Capacity is read over 48 hours (the metric publishes daily) and transactions over 14 days.
-- **Cost** from Flux's own `daily_cost_history`, never Cost Management: the latter throttles hard while the cost-history job holds the quota, and returns nothing for the CSP subscriptions (**Contoso Prod**, **Contoso Test**).
+- **Cost** from Flux's own `daily_cost_history`, never Cost Management: the latter throttles hard while the cost-history job holds the quota, and returns nothing for CSP subscriptions.
 - **Read-only.** The job classifies and records. It never deletes, never empties a vault and never changes retention. Every row is a proposal for a person.
 
 ## Reading it

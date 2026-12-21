@@ -15,7 +15,7 @@ Flux never changes a disk. Every proposal is a draft for the owner to validate.
 | **Reports → Disk tiering** | Headline cards (switch now, review band, ASR decision, unattached), the status × disk group savings matrix, what-if thresholds, a filterable and sortable disk table, and an XLSX export. |
 | **Opportunities** | Kind `flux_disk_tier_down` (family `disk_tier_down`, source `flux_intelligence`). Each row carries a governed valuation: `valued_no_confidence`, value source `price_sheet_tier_difference`. |
 | **API** (Flux.Reader) | `GET /api/reports/disk-tiering` and `GET /api/reports/disk-tiering/export`. Both accept the optional what-if parameters `strongMax`, `reviewMax`, `latencyMs` and `queueDepth`. |
-| **WebJob** | `flux-disk-tiering` runs every 6 hours at 03:45, 09:45, 15:45 and 21:45 UTC (moved off 00/06/12/18:45 on 2026-10-17: `flux-advisor` queues a sync at those times and the sync worker then holds the writer lease for minutes, which made this job exit lease-busy) and publishes an analytical snapshot after a clean run. Its telemetry run source is `azure_monitor_disks` in `/api/telemetry/status`. |
+| **WebJob** | `flux-disk-tiering` runs every 6 hours at 03:45, 09:45, 15:45 and 21:45 UTC (not at :45 past 00/06/12/18: `flux-advisor` queues a sync at those times and the sync worker then holds the writer lease for minutes, which would make this job exit lease-busy) and publishes an analytical snapshot after a clean run. Its telemetry run source is `azure_monitor_disks` in `/api/telemetry/status`. |
 
 Code:
 - `api/disk_tiering.py`: method and price book. Pure, with no I/O.
@@ -35,7 +35,7 @@ Code:
   - On the disk (`microsoft.compute/disks`): `Composite Disk Read Operations/sec`, `Composite Disk Write Operations/sec`, `Composite Disk Read Bytes/sec` and `Composite Disk Write Bytes/sec`.
   - On the VM (`microsoft.compute/virtualmachines`): `Data Disk Latency` and `Data Disk Queue Depth`, split with `LUN eq '*'`, plus `OS Disk Latency` and `OS Disk Queue Depth`.
 - **Prices.** Consumption rows of `price_sheet_current`, the table behind the semantic `price_sheet` model, each normalised by its unit of measure (`1/Month`, `N Hours`, `10K`).
-  - Rows priced at zero are ignored, and so are SAP Special meters. The sheet lists `P40 - SAP Special LRS Disk` and `P50 - SAP Special LRS Disk` at $0.00 in every region; before this was excluded they won the lower-Premium tie and priced every P40 and P50 disk at $0, which turned a real saving into "Keep Premium".
+  - Rows priced at zero are ignored, and so are SAP Special meters. The sheet lists `P40 - SAP Special LRS Disk` and `P50 - SAP Special LRS Disk` at $0.00 in every region; if they were candidates they would win the lower-Premium tie and price every P40 and P50 disk at $0, turning a real saving into "Keep Premium".
   - A Premium price at or below the Standard price for the same disk is treated as missing, so no saving is claimed and the report lists the disk under its price limitations.
 
 ### Statistics (per disk, over the window)
@@ -155,7 +155,7 @@ An invalid threshold set (for example strong > review) falls back to the default
 
 ## Permissions
 
-The job uses the Flux Azure integration's credential: the App Service managed identity (`FLUX_MANAGED_IDENTITY_CLIENT_ID`) in production. It needs:
+The job uses the Flux Azure integration's credential: the App Service managed identity (`FLUX_MANAGED_IDENTITY_CLIENT_ID`) when hosted on App Service. It needs:
 
 - **Monitoring Reader** on every subscription that holds Premium disks or their VMs. `metrics:getBatch` needs `Microsoft.Insights/metrics/read` on both the disks and the VMs, requested with the `https://metrics.monitor.azure.com/.default` scope. A 403 here makes every call fail, and the run then records no assessment.
 - **Read access for Resource Graph** on the same subscriptions. This is assumed to be in place already: inventory sync uses it, and Monitoring Reader grants `*/read` as well.
@@ -171,7 +171,7 @@ Assumed, not verified here: the managed identity already has Reader on the confi
 4. **Prices.**
    - The price sheet stores no region column, so the region is read from the product text. Both EA ("US West 3") and retail ("West US 3") names are recognised.
    - Ties resolve conservatively: lower Premium price, higher Standard price.
-   - Zero-priced rows and SAP Special meters are never candidates. The workbook's price query excluded SAP meters too; without that exclusion the $0 SAP Special rows won the lower-Premium tie.
+   - Zero-priced rows and SAP Special meters are never candidates. The workbook's price query excluded SAP meters too; without that exclusion the $0 SAP Special rows would win the lower-Premium tie.
    - Mixed currencies fail closed.
    - A ZRS disk with no ZRS price is priced at LRS rates and flagged, as in the workbook.
 5. **Export.** It writes values rather than live formulas. What-if thresholds live on the page and carry into the export.
@@ -181,7 +181,7 @@ Assumed, not verified here: the managed identity already has Reader on the confi
    - Attached disks with no metrics.
 
    The page and export still show every disk.
-7. **Not reproduced.** The workbook's hard-coded August billing context (focus_cost totals, deleted disks) and its LogicMonitor corroboration sheet. Opportunities show each disk's current month-to-date cost run rate instead.
+7. **Not reproduced.** The workbook's hard-coded billing-month context (focus_cost totals, deleted disks) and its LogicMonitor corroboration sheet. Opportunities show each disk's current month-to-date cost run rate instead.
 8. **Replica tags.** A disk without a VM whose tags mention ASR also counts as an ASR replica (Flux Intelligence's marker); the workbook used the name alone.
 9. **Missing prices.** The workbook fell back to a default transaction rate for regions without one; Flux claims no saving when the price sheet has no Premium, Standard or transaction price for the disk's region.
 
@@ -194,17 +194,10 @@ Assumed, not verified here: the managed identity already has Reader on the confi
 - The ASR heuristic can misclassify an unattached disk whose name or tags merely contain "asr".
 - Latency and queue depth come from the VM, per LUN, and exist only while the VM runs.
 
-## Production validation checklist
+## Verifying a deployment
 
 1. **Metric names.** Confirm the metric names return data at `PT5M`: the four `Composite Disk …/sec` metrics on a Premium disk, and `Data Disk Latency` / `Data Disk Queue Depth` (dimension `LUN`), `OS Disk Latency` and `OS Disk Queue Depth` on a running VM. In `disk_tier_runs.collection_json`, check `io.firstErrors`, `lun.firstErrors` and `lun.suspended`.
 2. **Permissions.** Grant Monitoring Reader on each subscription, run the job once from Kudu, and check `/api/telemetry/status` for source `azure_monitor_disks`.
 3. **Price book.** Check `collection_json.priceBook`: it should read `status` `ok`, with non-zero `diskPrices` and `operationPrices`, and `unresolvedRegions` near 0. Spot-check one region's P*n*/E*n* monthly prices and its Standard SSD operations price per 100M.
-4. **Workbook totals.** Once backfill completes (`pendingDisks` 0), compare with the 2026-09-12 workbook:
-   - 1,176 disks.
-   - About $266K/year where the disk fits Standard SSD limits and nets a saving.
-   - About $130K/year switch now.
-   - About $109K/year ASR decision.
-   - About $2.5K/year unattached.
-
-   Expect movement from the different window, disks created or deleted since, and the MiB/s unit.
+4. **Workbook totals.** Where an offline workbook run exists, compare once backfill completes (`pendingDisks` 0): disk count, the total where the disk fits Standard SSD limits and nets a saving, switch now, ASR decision and unattached. Expect movement from the different window, disks created or deleted since, and the MiB/s unit.
 5. **Latency coverage.** Latency coverage for attached disks should be high: the report limitation "Latency and queue depth were not returned for N attached disks" should be small.

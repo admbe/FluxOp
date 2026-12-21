@@ -1,6 +1,6 @@
 # Native Flux reporting parity
 
-Reference: Microsoft FinOps Toolkit Power BI documentation, April 2026 v14 (`api/finops_toolkit.py` `TOOLKIT_VERSION = v14`). Last reviewed: 2026-08-09
+Reference: Microsoft FinOps Toolkit Power BI documentation, April 2026 v14 (`api/finops_toolkit.py` `TOOLKIT_VERSION = v14`).
 
 Flux uses the Toolkit reports as an acceptance checklist. It does not embed,
 publish, or require Power BI. A native result is equivalent when it answers the
@@ -139,10 +139,9 @@ feed; missing fields are never inferred.
 
 ## Operational notes
 
-- **Build:** `2.0.0` + `ca66a85` (`version.json` → `settings.build_commit` → `GET /api/health` `commit`).
-- **Pipeline safety-net** (`72bfcdd`): `.gitea/workflows/deploy.yml` reapplies `FLUX_HOST`/`FLUX_PORT`/`WEBSITE_SKIP_RUNNING_KUDUAGENT`/`FLUX_AUTH_MODE` on every deploy.
-- **Ports & snapshot mode:** dev `8765` / Rill `8786` / prod `8000`; analytical reads come from snapshots (`FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`), so parity results remain reproducible even when the writer is busy.
-- **windowDays:** `/api/inventory/changes` and `/api/cost/anomalies` support `windowDays` (commit `c1a9c3f`), reading full history tables filtered by `computed_at`/`evaluated_at` — important for parity tests covering recent drift/anomaly windows.
+- **Build:** `version.json` → `settings.build_commit` → `GET /api/health` `commit`.
+- **Snapshot mode:** analytical reads come from snapshots (`FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`), so parity results remain reproducible even when the writer is busy.
+- **windowDays:** `/api/inventory/changes` and `/api/cost/anomalies` support `windowDays`, reading full history tables filtered by `computed_at`/`evaluated_at` — important for parity tests covering recent drift/anomaly windows.
 
 ## Release review procedure
 

@@ -1,32 +1,17 @@
 # SQL guest signals: DCR additions for SQL Server counters and ERRORLOG
 
-Last reviewed: 2026-09-18 (deployed — see Rollout log)
 Implementation: `api/sql_guest_signals.py` (read side), `api/sql_posture_store.py`
 (`sql_extended_signals`, kind `guest`), Reports → SQL → Efficiency → Guest signals.
 Jobs: `python -m api.jobs sql-guest`.
 
-## Rollout log (2026-09-18, by hand with the Azure CLI)
-
-- `prod-ama-windows-baseline-dcr`: appended `sqlServerPerf60` (10 counters,
-  default + `MSSQL$*` named instances, 60 s → `Microsoft-Perf`) and the
-  `sql-errorlog` text-log source (`ERRORLOG*` for MSSQL15/16 default
-  instances) with flow `Custom-SQL_ErrorLog` → `SQL_ErrorLog_CL`.
-- `prod-ama-linux-baseline-dcr`: appended `sqlServerPerf60` (5 counters).
-- New table `SQL_ErrorLog_CL` (`TimeGenerated`, `Host`, `RawMessage`,
-  Analytics plan, 30 d) in `prod-monitoring-westus3-law`.
-- Pre-change backups: `C:/Users/user/tmp/dcr-win-backup.json`,
-  `dcr-linux-backup.json` (restore with `az rest PUT` of the file).
-- Agent config refresh takes ~15 min; ERRORLOG rows land only on hosts
-  whose file path matches. Verify with the queries under each heading,
-  then run `python -m api.jobs sql-guest`.
-
 ## Why
 
-The baseline AMA DCRs (`prod-ama-windows-baseline-dcr`,
-`prod-ama-linux-baseline-dcr`) collect OS counters only: CPU, memory,
-disk, plus Windows events and Linux syslog. Nothing SQL Server-specific
-lands in `prod-monitoring-westus3-law` today, so Flux's guest signals
-degrade gracefully until these two additions are deployed:
+Flux reads guest signals for SQL hosts from the Log Analytics workspace it
+already reads for memory (`FLUX_LOG_ANALYTICS_WORKSPACE_ID`). A typical
+Azure Monitor Agent (AMA) baseline DCR collects OS counters only: CPU,
+memory, disk, plus Windows events and Linux syslog. Nothing SQL
+Server-specific lands in the workspace, so Flux's guest signals degrade
+gracefully until these two additions are deployed:
 
 1. **`sqlserver-perf`**: SQL Server performance counters → the `Perf`
    table (same shape as the OS counters, no new table).
@@ -39,14 +24,19 @@ they exist, every guest query returns `unavailable` and the report says
 which addition to deploy — see `GUEST_COUNTER_NEEDS` and
 `ERRORLOG_TABLE` in `api/sql_guest_signals.py`.
 
+Below, `<windows-dcr>` and `<linux-dcr>` are the baseline DCRs associated
+with the SQL hosts, `<resource-group>` is their resource group and
+`<workspace>` is the destination Log Analytics workspace.
+
 ## 1. SQL Server performance counters
 
 Object names carry the instance (`SQLServer` for the default instance,
 `MSSQL$NAME` for named ones), so the counter specifiers use the
 instance-qualified form. AMA expands them per host; hosts without SQL
-Server simply emit nothing.
+Server simply emit nothing. Flux matches the counters in
+`GUEST_COUNTER_NEEDS` by substring, so either object form is read.
 
-Windows (`prod-ama-windows-baseline-dcr`, `performanceCounters +=`):
+Windows (`<windows-dcr>`, `performanceCounters +=`):
 
 ```json
 {
@@ -68,15 +58,15 @@ Windows (`prod-ama-windows-baseline-dcr`, `performanceCounters +=`):
 }
 ```
 
-(As applied 2026-09-18 to both baseline DCRs — Windows in `\Object\Counter`
-form, Linux in `Object(*)\Counter` form with the five default-instance
-counters. Named-instance `MSSQL$*` variants on Windows only.)
+Linux (`<linux-dcr>`): the same `sqlServerPerf60` source with the five
+default-instance counters in `Object(*)\Counter` form. Named-instance
+`MSSQL$*` variants apply to Windows only.
 
 Apply (example — scope the association to SQL hosts afterwards):
 
 ```powershell
-$dcr = Get-AzDataCollectionRule -ResourceGroupName prod-monitoring-westus3-rg `
-  -Name prod-ama-windows-baseline-dcr
+$dcr = Get-AzDataCollectionRule -ResourceGroupName <resource-group> `
+  -Name <windows-dcr>
 $perf = $dcr.DataSources.PerformanceCounter + @(@{
   name = "sqlServerPerf60"; samplingFrequencyInSeconds = 60
   streams = @("Microsoft-Perf"); counterSpecifiers = @(
@@ -85,13 +75,15 @@ $perf = $dcr.DataSources.PerformanceCounter + @(@{
     "SQLServer:General Statistics\User Connections",
     "SQLServer:SQL Statistics\Batch Requests/sec",
     "SQLServer:Databases(*)\Transactions/sec")})
-Update-AzDataCollectionRule -ResourceGroupName prod-monitoring-westus3-rg `
-  -Name prod-ama-windows-baseline-dcr `
+Update-AzDataCollectionRule -ResourceGroupName <resource-group> `
+  -Name <windows-dcr> `
   -DataSource $dcr.DataSources # merge $perf in first; verify with a WHAT-IF read
 ```
 
-Expected volume: ~5 extra counters × 60 s on SQL hosts only — a fraction
-of the 7 OS counters already collected. Verify with:
+Back up the DCR before changing it (`az rest GET` of the rule to a file;
+restore with `az rest PUT` of the file).
+
+Expected volume: ~5 extra counters × 60 s on SQL hosts only. Verify with:
 
 ```kusto
 Perf
@@ -101,6 +93,10 @@ Perf
 ```
 
 ## 2. SQL Server ERRORLOG (custom log)
+
+Create the table `SQL_ErrorLog_CL` in `<workspace>` first (columns
+`TimeGenerated`, `Host`, `RawMessage`; Analytics plan; 30 d retention is
+enough, since Flux reads 7 d).
 
 File source on each SQL host (default-instance path; add named-instance
 paths as further `filePatterns`):
@@ -132,12 +128,13 @@ source | project TimeGenerated, Host = '', RawMessage = RawData
 ```
 
 Log-file transform scope carries only `TimeGenerated` and `RawData`
-(verified live: `_ResourceId` and `Computer` both fail validation), so
-`Host` lands empty for now and Flux reads the pipeline-added `Computer`
-column instead (`summarize_errorlog` accepts `Host` or `Computer`;
-`collect()` joins hostnames to ARM ids through the `Heartbeat`
-computer mapping). After the first rows land, check which identifier
-columns the table actually carries and tighten this accordingly.
+(`_ResourceId` and `Computer` fail validation), so `Host` lands empty and
+Flux reads the pipeline-added `Computer` column instead
+(`summarize_errorlog` accepts `Host` or `Computer`; `collect()` joins
+hostnames to ARM ids through the `Heartbeat` computer mapping). After the
+first rows land, check which identifier columns the table actually
+carries and tighten the transform accordingly. Rows land only on hosts
+whose file path matches a pattern.
 
 Flux classifies `RawMessage` locally (`classify_errorlog_message`):
 `io_stall`, `deadlock`, `login_storm`, `backup_failure`, `corruption`.
@@ -146,7 +143,7 @@ Verdicts: `sick` (any corruption, or ≥3 I/O stalls), `review`
 
 ## 3. What needs no DCR change
 
-Already flowing on the baseline DCRs and queried as-is:
+Already flowing on a typical baseline DCR and queried as-is:
 
 - `Heartbeat` (agent presence, 24 h window) — deallocated vs agent-dead.
 - `Syslog` facility `kern` (OOM-killer rows, 30 d) — the downsize veto.
@@ -156,9 +153,9 @@ Already flowing on the baseline DCRs and queried as-is:
 
 ## Rollout order
 
-1. ~~Deploy `sqlserver-perf`~~ — done 2026-09-18 on both baseline DCRs.
-   Verify rows are landing (allow ~15 min for agent refresh):
-2. ~~Deploy `sql-errorlog`~~ — done 2026-09-18 (table + source + flow).
-   Verify the table's actual columns, then tighten the transform.
+1. Deploy `sqlserver-perf`. Allow ~15 min for the agent configuration
+   refresh, then verify rows are landing with the `Perf` query above.
+2. Deploy `sql-errorlog` (table + source + flow). Verify the table's
+   actual columns, then tighten the transform.
 3. Run `python -m api.jobs sql-guest`; the Efficiency → Guest signals
    card flips from `unavailable` to per-host rows.

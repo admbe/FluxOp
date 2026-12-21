@@ -1,6 +1,6 @@
 # Flux signal rules and actionability
 
-Status: approved rule reference, 2026-08-09
+Status: approved rule reference
 Implementation version: `FLUX_INTELLIGENCE_RULE_VERSION = 2026-07-25.4` (`api/intelligence.py`)
 Anomaly engine: `api/cost_anomaly.py` (`cost-seasonal-mad-v1`)
 Confidence engine: `api/confidence.py` (`opportunity-confidence-v1`)
@@ -189,8 +189,8 @@ The API now also exposes `recommendationStatus`, `executionStatus`, and `executi
 
 ## Operational notes
 
-- **Build:** `2.0.0` + `ca66a85` (`version.json` stamped by `.gitea/workflows/deploy.yml` → `settings.build_commit` → `GET /api/health` `commit`).
-- **Pipeline safety-net** (`72bfcdd`): `.gitea/workflows/deploy.yml` reapplies `FLUX_HOST=0.0.0.0`, `FLUX_PORT=8000`, `WEBSITE_SKIP_RUNNING_KUDUAGENT=false`, `FLUX_AUTH_MODE=entra` on every deploy — prevents the 2026-08-08 `GET /config/appsettings` wipe-class stall where every WebJob went silent.
+- **Build:** `version.json` is stamped by the deploy workflow → `settings.build_commit` → `GET /api/health` `commit`.
+- **Pipeline safety-net:** the deploy workflow reapplies `FLUX_HOST=0.0.0.0`, `FLUX_PORT=8000`, `WEBSITE_SKIP_RUNNING_KUDUAGENT=false`, `FLUX_AUTH_MODE=entra` on every deploy. A read-modify-write of app settings through ARM `GET /config/appsettings` can wipe them and leave every WebJob silent; read with `POST /config/appsettings/list` instead. The reapplied settings guard against that failure.
 - **Ports & snapshot mode:** dev `8765` / Rill `8786` / prod `8000`; web uses `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot` snapshots — findings are `evidence_needed` when older than `FLUX_INTELLIGENCE_SNAPSHOT_AGE_DAYS` (30d default).
 
 ## Virtual tags and reporting

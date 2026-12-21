@@ -7,8 +7,8 @@ traffic seen in VNet flow logs. It sits beside the bounded investigation
 workspace (`#/knowledge`), which keeps its 100-node limit; the estate map is a
 precomputed, read-only aggregate with its own limits.
 
-This document is the contract between the three parts built in the
-2026-09-25 sprint: the flow adapter, the estate-map API, and the page.
+This document is the contract between its three parts: the flow adapter,
+the estate-map API, and the page.
 "As built" notes record where the implementation settled a point the
 contract left open or deliberately differs from it.
 
@@ -16,20 +16,19 @@ contract left open or deliberately differs from it.
 
 **Source.** Traffic Analytics (`NTANetAnalytics`, `SubType == 'FlowLog'`,
 `FlowStatus == 'Allowed'`) in the Log Analytics workspace named by
-`FLUX_KNOWLEDGE_FLOW_WORKSPACE_ID` (customer id; prod: `shd-sentinel-westus3-log`,
-`21e5996f-bcb6-4911-a2ee-f36a40c97845`). Empty setting: the adapter returns an
+`FLUX_KNOWLEDGE_FLOW_WORKSPACE_ID` (the workspace's customer id, the one
+Traffic Analytics writes to). Empty setting: the adapter returns an
 empty, *incomplete* result with a warning, so nothing is closed. The query
 runs with the Flux managed identity (`api.jobs._credential(database.integration())`)
 through `api.avd_job.LogAnalyticsClient`, over `FLUX_KNOWLEDGE_FLOW_DAYS`
 (default 30) days, and is summarised in KQL; only the summary comes back.
 
-Row formats observed in prod: `SrcVm`/`DestVm` = `"<resource group>/<vm name>"`,
+Row formats: `SrcVm`/`DestVm` = `"<resource group>/<vm name>"`,
 subscription in `SrcSubscription`/`DestSubscription`, so the ARM id is
 `/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/virtualMachines/{vm}`.
 `FlowType` values: `IntraVNet`, `InterVNet`, `UnknownPrivate`, `ExternalPublic`,
 `AzurePublic`, `MaliciousFlow`. Flows = `AllowedInFlows + AllowedOutFlows`;
-bytes = `BytesSrcToDest + BytesDestToSrc`. 30 days in prod: 15,078 VM pairs,
-416 VMs, 27.2 M rows.
+bytes = `BytesSrcToDest + BytesDestToSrc`.
 
 **Edges.**
 
@@ -46,14 +45,14 @@ not single-valued). External groups are Flux-owned entities
 `malicious` (MaliciousFlow).
 
 **Stability rule.** Volatile numbers never enter the assertion content hash,
-or every run would version ~15k assertions. The assertion carries only
+or every run would version every traffic assertion. The assertion carries only
 subject, predicate, object, source_system `vnet_flows`, source_record
 `"<src>|<dst>"`, method `ntanetanalytics@v1`, and one evidence id. The numbers
 live in the evidence summary (evidence rows are upserted, so they refresh):
 
 ```json
-{"flows": 181344472, "bytes": 399228316160, "ports": ["TCP/135", "TCP/445"],
- "firstSeen": "2026-08-26T…Z", "lastSeen": "2026-09-25T…Z", "days": 30,
+{"flows": 12345, "bytes": 67890123, "ports": ["TCP/135", "TCP/445"],
+ "firstSeen": "2026-01-01T…Z", "lastSeen": "2026-01-31T…Z", "days": 30,
  "direction": "out" | "in" | "both"}
 ```
 
@@ -62,10 +61,9 @@ destination ports by flows. A pair seen in both directions is two edges.
 
 **As built.** Both NICs of a VM-to-VM flow log it (the sender as outbound,
 the receiver as inbound), so flows and bytes per pair are the *larger* of the
-two sides, not their sum; summing doubled every VM-to-VM figure. Checked
-against the CMDB traffic map: azwuklogmon100 to azwuksekdc102 is 178.8 GB over
-30 days here, 371.8 GB (both sides summed) there. Live, 30 days: 14,993
-VM-to-VM pairs, 1,190 VM-to-external rows, 442 VMs, 7.5 MB, 12 to 18 s.
+two sides, not their sum; summing would double every VM-to-VM figure. A
+traffic map that sums both sides therefore shows about twice the bytes for
+a VM-to-VM pair.
 
 **Completeness.** `complete=True` only when the query succeeded and was not
 truncated; then pairs no longer seen are closed. Query failure or an unset
@@ -82,7 +80,7 @@ Response:
 
 ```json
 {
-  "generationId": "…", "publicationId": "publication:554", "builtAt": "…Z",
+  "generationId": "…", "publicationId": "publication:123", "builtAt": "…Z",
   "window": {"flowDays": 30, "costDays": 30},
   "nodes": [ {
     "id": "<entity id>", "label": "vm-1", "kind": "vm|host_pool|storage_account|sql_vm_registration|log_workspace|external",
@@ -131,29 +129,25 @@ Rules:
 - Limits: at most 3,000 nodes and 15,000 edges; when over, drop `talks_to`
   edges with the fewest flows first and report `droppedEdges` and the
   effective `minFlowsApplied`; never drop membership edges.
-- Performance: under 2 s from cache miss on prod snapshot 554 on the local
-  rig; cached thereafter.
+- Performance: target under 2 s from a cache miss; cached thereafter.
 
 **As built.**
 
 - Recommendation counts and savings come from the recommendation entities of
   the active generation (their `lifecycleStatus`, `savingsCounted`,
   `estimatedMonthlySavings`, copied from `database.opportunities` when the
-  generation was built), not a fresh `opportunities` call, which took 13 s.
-- The `unattributed` flag needs the AVD shared list (about 2.5 s); it is
+  generation was built), not a fresh `opportunities` call, which is too slow
+  for this path.
+- The `unattributed` flag needs the AVD shared list, which takes seconds; it is
   computed in the background, the first build waits at most 0.5 s, and a
   build without it says so in `warnings`.
-- On real data (snapshot 554 plus live flow logs): 697 nodes (486 VMs),
-  16,314 edges before limits, 15,000 returned (1,314 quietest links
-  dropped, `minFlowsApplied` 4); cache-miss build 0.9 to 3.3 s, cache hit
-  under 40 ms. The JSON is about 4.6 MB, so the route gzips it (about 1 MB)
-  when the client accepts gzip; there is no app-wide compression because it
-  would buffer Ask Flux's streamed answers.
+- A full payload runs to several megabytes, so the route gzips it when the
+  client accepts gzip; there is no app-wide compression because it would
+  buffer Ask Flux's streamed answers.
 
 ## 3. Page (`frontend/src/pages/EstateMapPage.tsx`, route `#/estate-map`)
 
-Cytoscape (`cytoscape` + `cytoscape-fcose`), in the style of the CMDB server
-traffic map. Top bar: search; subscription, resource group, region,
+Cytoscape (`cytoscape` + `cytoscape-fcose`), in the style of a server traffic map. Top bar: search; subscription, resource group, region,
 environment, kind, workload filters; colour by (subscription, region, env,
 workload, cost, recommendation, status); highlight (open recommendations,
 dormant/suspect, no traffic, unattributed AVD, protection stopped, power off);
@@ -174,8 +168,8 @@ they differ from the default. An explicit filter beats a toggle
 (`workload=AVD` shows AVD hosts), so a link never opens on an empty map.
 
 **As built.** The default minimum flows shows roughly the busiest 800 links
-(a percentile of all links left 8,751 of 15,000 on screen on real data);
-the slider widens it. The map uses the full page width with no "On this
+(a percentile of all links left most of them on screen); the slider widens
+it. The map uses the full page width with no "On this
 page" rail, refits when its container resizes until the user pans or
 zooms, and lays out a backbone (membership plus each node's busiest link)
 above a few hundred links so a full layout takes about 1 s.

@@ -1,6 +1,6 @@
 # Azure Commitment Purchase Optimizer
 
-Status: implemented behind a feature flag (2026-08-05). Last reviewed: 2026-08-09.
+Status: implemented behind a feature flag (`FLUX_COMMITMENT_OPTIMIZER_ENABLED`).
 Algorithm version: `flux-commitment-optimizer-v2`.
 Storage: two-plane (operational PostgreSQL + analytical DuckDB snapshots; see §2).
 
@@ -37,8 +37,9 @@ manifest for human execution.
 - `api/jobs.py`: commitments sync now collects SP feeds too; new
   `commitment_optimizer_sync` job + `commitment-optimizer` CLI dispatch.
 - `api/config.py` / `.env.example`: `FLUX_COMMITMENT_OPTIMIZER_*` settings.
-  economic defects (overage double count, waste omission, ratio stub) were
-  corrected in the v2 engine delivered here.
+- The v2 engine replaces the draft optimizer and corrects its economic
+  defects: overage double count, waste omission, and a stubbed flexibility
+  ratio.
 
 **Deprecated (directional only)**
 
@@ -153,14 +154,13 @@ pwsh -File scripts/provision_price_sheet_billing_scope.ps1
 
 Run it as a user holding an **EA billing role** (Enterprise Administrator).
 Azure grants service principals only read-only enrollment roles, so the
-export pipeline's identity cannot create this even though it holds
-Cost Management Contributor and Storage Account Contributor — verified
-2026-08-07, when it reported seeing no billing account at all. The script
+export pipeline's identity cannot create this even when it holds
+Cost Management Contributor and Storage Account Contributor; such an
+identity sees no billing account at all. The script
 discovers the enrollment, is GET-first and idempotent, and prints `SKIP` if
 the export already exists.
 
-**The accepted payload shape** (confirmed live 2026-08-07 against enrollment
-`74631236`, api-version `2025-03-01`):
+**The accepted payload shape** (enrollment scope, api-version `2025-03-01`):
 
 | Field | Value |
 |---|---|
@@ -171,7 +171,7 @@ the export already exists.
 None of the obvious analogies hold, so do not "fix" this to match a
 neighbouring export:
 
-- `MonthToDate` + `Daily` is what the working FOCUS cost export uses against
+- `MonthToDate` + `Daily` is what the FOCUS cost export uses against
   this same API, and it is rejected for PriceSheet: the constraint is per
   export type.
 - `MonthToDate`, `TheLastMonth`, `TheLastBillingMonth` and
@@ -464,20 +464,19 @@ exposed beyond existing surfaces; exports require admin.
 
 ## 17. Testing
 
-- `tests/test_commitment_optimizer.py` — 41 engine tests covering the
+- `tests/test_commitment_optimizer.py` — engine tests covering the
   mandatory economic rules: RI-before-SP ordering, highest-discount-first,
   waste never rolls, overage, flexibility ratios, integer decomposition,
   contracted-below-SP-rate, cost identities, double-coverage prevention,
   reproducibility, gates, reconciliation, DST/UTC hour safety, backtest
   train/holdout semantics, and the capacity/waste/cost invariants.
-- `tests/test_commitment_optimizer_pipeline.py` — 22 end-to-end tests over a
+- `tests/test_commitment_optimizer_pipeline.py` — end-to-end tests over a
   seeded governed DuckDB: purchase-ready run, blocked/directional refusals,
   daily-grain detection, duplicate hours, expired SP exclusion, decisions,
   overrides, versioning, backtest presence/absence, expiry-driven
   renew/allow-expiry laddering, stale-data and data-quality review events,
   material-change detection, rightsizing-limited purchase readiness
   (case 15), exclusion-reduced purchases (case 14), and run comparison.
-- Full suite: 472 tests, OK (skipped=5).
 
 ## 18. Performance
 
@@ -511,9 +510,8 @@ run or an Azure sync write.
 
 ## 20. Operational notes
 
-- **Build:** `2.0.0` + `ca66a85` (`version.json` stamped by `.gitea/workflows/deploy.yml` → `settings.build_commit` → `GET /api/health` `commit`).
-- **Pipeline safety-net** (`72bfcdd`): `.gitea/workflows/deploy.yml` reapplies `FLUX_HOST=0.0.0.0`, `FLUX_PORT=8000`, `WEBSITE_SKIP_RUNNING_KUDUAGENT=false`, `FLUX_AUTH_MODE=entra` on every deploy; preview/prod artifacts remain vendor-portable (`manylinux_2_28`).
-- **Ports & plane:** dev `8765` / Rill `8786` / prod `8000`; runs/scenarios/manifests are operational (PostgreSQL advisory-locked writer), `commitment_optimizer_hourly` is analytical snapshot-published — web never opens the mutable DuckDB when `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`.
+- **Build identity:** the deployed commit is read from `version.json` into `settings.build_commit` and reported as `commit` by `GET /api/health`.
+- **Plane:** runs/scenarios/manifests are operational (PostgreSQL advisory-locked writer), `commitment_optimizer_hourly` is analytical snapshot-published — web never opens the mutable DuckDB when `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`.
 - **Snapshot mode:** `focus_cost_current` hourly cube is read via the analytics snapshot; FOCUS double-count and stale `cost_anomaly` gates correctly flag the run `DIRECTIONAL_ONLY` when history lags.
 
 ## 21. Known limitations

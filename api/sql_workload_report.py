@@ -833,8 +833,8 @@ def build_report(database: Any, *, today: date | None = None, now: datetime | No
     cost = {
         "actualM2DCost": _sum_known(m2d_values),
         # Known figures with the unknowns counted, as month to date already
-        # did. The old all-or-nothing sum hid a $25k August total because 3
-        # of 159 resources had no figure (2026-09-19).
+        # did. An all-or-nothing sum would hide a whole month's total
+        # whenever a single resource had no figure.
         "actualLastMonthCost": _sum_known(item["actualLastMonthCost"] for item in all_items),
         "m2dCostUnknownResources": sum(1 for value in m2d_values if value is None),
         "lastMonthCostUnknownResources": sum(1 for item in all_items if item["actualLastMonthCost"] is None),

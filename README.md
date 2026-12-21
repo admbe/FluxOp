@@ -6,7 +6,7 @@
 
 <p align="center"><b>Governed evidence, analyzed. — v2.0.0</b></p>
 
-> **Build contract:** `version.json` `{version: "2.0.0", commit, shortCommit, buildId, buildTime, ref}` is stamped by the run that ships, `.gitea/workflows/deploy.yml` (step "Stamp build version" → `frontend/dist/version.json` + `version.json` from `GITHUB_SHA`, `shortCommit` truncated to 7), resolved at runtime as `settings.build_commit` (`api/config.py: _resolve_build_commit()`), and surfaced via `GET /api/health` (`commit`), `GET /api/session` (`build: {version, commit}` + `dataCurrency`), and the Shell header chip `<shortCommit>` (click-to-copy) + footer `v2.0.0 · <shortCommit>` (`frontend/src/components/Shell.tsx`).
+> **Build contract:** `version.json` `{version: "2.0.0", commit, shortCommit, buildId, buildTime, ref}` is stamped by the run that ships, the deploy workflow (step "Stamp build version" → `frontend/dist/version.json` + `version.json` from `GITHUB_SHA`, `shortCommit` truncated to 7), resolved at runtime as `settings.build_commit` (`api/config.py: _resolve_build_commit()`), and surfaced via `GET /api/health` (`commit`), `GET /api/session` (`build: {version, commit}` + `dataCurrency`), and the Shell header chip `<shortCommit>` (click-to-copy) + footer `v2.0.0 · <shortCommit>` (`frontend/src/components/Shell.tsx`).
 
 <p align="center">
   <a href="https://fluxop.ai"><img src="https://img.shields.io/badge/website-fluxop.ai-0f9d8c" alt="fluxop.ai"></a>
@@ -77,18 +77,18 @@ See the [published documentation](https://doc.fluxop.ai/) for the customer-facin
 
 ## Build and runtime identity
 
-Flux **`2.0.0`** is baked into `version.json` at deploy time (`.gitea/workflows/deploy.yml` step "Stamp build version" writes `frontend/dist/version.json` + root `version.json` from `GITHUB_SHA` with truncated `shortCommit`). At runtime `api/config.py: _resolve_build_commit()` hydrates `settings.build_commit` and `api/main.py` exposes it; verify with `curl http://127.0.0.1:8765/api/health | jq .commit` (should be the deployed short commit) and the Shell header chip / footer `v2.0.0 · <shortCommit>`.
+Flux **`2.0.0`** is baked into `version.json` at deploy time (the deploy workflow's "Stamp build version" step writes `frontend/dist/version.json` + root `version.json` from `GITHUB_SHA` with truncated `shortCommit`). At runtime `api/config.py: _resolve_build_commit()` hydrates `settings.build_commit` and `api/main.py` exposes it; verify with `curl http://127.0.0.1:8765/api/health | jq .commit` (should be the deployed short commit) and the Shell header chip / footer `v2.0.0 · <shortCommit>`.
 
 ## Ports, hosts, and databases
 
 | Surface | Port | Binding / host | Where configured |
 |---|---|---|---|
-| Flux dev | `8765` | dev VM `flux.example.com` (`192.0.2.10`), or `127.0.0.1` locally | `FLUX_PORT`, `frontend/vite.config.ts` proxy target, `start-flux.ps1`, `app.py` |
+| Flux dev | `8765` | `127.0.0.1` by default | `FLUX_PORT`, `frontend/vite.config.ts` proxy target, `start-flux.ps1`, `app.py` |
 | Vite dev server | `5173` | `localhost` | `frontend/vite.config.ts` (proxies `/api` to `8765`), `frontend/playwright.config.ts` baseURL |
-| Rill dev | `8786` | same dev VM | passed when starting Rill (not in `rill/rill.yaml`); connector `rill/connectors/duckdb.yaml` — read-only explore |
-| Flux prod | `8000` | `0.0.0.0` inside App Service | pipeline additive safety-net `FLUX_HOST`, `FLUX_PORT`, `WEBSITE_SKIP_RUNNING_KUDUAGENT`, `FLUX_AUTH_MODE` |
+| Rill dev | `8786` | same host as Flux dev | passed when starting Rill (not in `rill/rill.yaml`); connector `rill/connectors/duckdb.yaml` — read-only explore |
+| Flux on App Service | `8000` | `0.0.0.0` inside App Service | deploy-time additive safety-net settings `FLUX_HOST`, `FLUX_PORT`, `WEBSITE_SKIP_RUNNING_KUDUAGENT`, `FLUX_AUTH_MODE` |
 
-Dev VM databases: `data/flux.duckdb` **22 MB** (local). Prod export on the same VM at `~/flux-prod-20260808.duckdb` **9.4 GB** (symlinked as `data/flux-prod.duckdb`). Single-writer DuckDB: `data/flux.duckdb.writer.lock` + transient `*.wal` — if Rill or a second Flux process opens the same file, copy contention follows; recovery is `CHECKPOINT` before `cp`. The dev VM's `flux.service` (systemd) is an optional dev runner only. In production the sync worker runs embedded in the web process (`FLUX_SYNC_WORKER_MODE=embedded`) and scheduled collectors are triggered **Azure App Service WebJobs**.
+The local analytical database is `data/flux.duckdb` (`FLUX_DUCKDB_PATH`). DuckDB is single-writer: `data/flux.duckdb.writer.lock` plus a transient `*.wal`. If Rill or a second Flux process opens the same file, the writer contends with it; run `CHECKPOINT` before copying the file. A systemd unit or other process supervisor is optional for a development host. On App Service the sync worker runs embedded in the web process (`FLUX_SYNC_WORKER_MODE=embedded`) and scheduled collectors are triggered **Azure App Service WebJobs**.
 
 ## Quick start
 
@@ -121,7 +121,7 @@ python .\app.py
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765).
 
-> **Version chip + two-plane note:** the health check `curl http://127.0.0.1:8765/api/health | jq .commit` should return the deployed short commit and the Shell must show the same commit in the header chip and footer. If they mismatch the stamped `version.json` wasn't baked. The dev VM is `flux.example.com` (`192.0.2.10`) with the same port; Rill on `8786` is a read-only analytical explore over the local DuckDB file, not required for the pipeline. In prod the web serves analytical reads from immutable Blob snapshots (`FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`); local `direct` mode keeps the `writer.lock` lease for dev.
+> **Version chip + two-plane note:** the health check `curl http://127.0.0.1:8765/api/health | jq .commit` should return the deployed short commit and the Shell must show the same commit in the header chip and footer. If they mismatch the stamped `version.json` wasn't baked. Rill on `8786` is a read-only analytical explore over the local DuckDB file, not required for the pipeline. In production the web serves analytical reads from immutable Blob snapshots (`FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`); local `direct` mode keeps the `writer.lock` lease for dev.
 
 The launcher builds the frontend when needed (same port `8765`):
 
@@ -267,7 +267,7 @@ The identity needs permission to read resources and Cost Management data for the
 In App Service:
 
 1. Enable a system-assigned or user-assigned managed identity.
-2. Grant that identity resource read access and `Microsoft.CostManagement/*/read` on every subscription Flux will query. The deployed custom `FinOps Platform Reader` role provides these permissions.
+2. Grant that identity resource read access and `Microsoft.CostManagement/*/read` on every subscription Flux will query. One custom role with `Microsoft.CostManagement/*/read` and `Microsoft.ResourceGraph/resources/read` (described in [docs/entra-managed-identity.md](docs/entra-managed-identity.md)) covers both.
 3. Enable App Service Authentication with Microsoft Entra ID and require authentication.
 4. Add and assign `Flux.Reader` and `Flux.Admin` app roles, or configure group-ID mappings.
 5. Set:
@@ -284,6 +284,52 @@ In App Service:
 For a user-assigned identity, also set `FLUX_MANAGED_IDENTITY_CLIENT_ID` to its client ID. System-assigned identity requires no client ID setting.
 
 See [docs/entra-managed-identity.md](docs/entra-managed-identity.md) for the complete deployment checklist and RBAC commands.
+
+## Synchronization and schedules
+
+Interactive and scheduled Azure synchronizations are persisted in `sync_runs`.
+A singleton worker thread embedded in the web process (`FLUX_SYNC_WORKER_MODE=embedded`) claims queued requests and owns collection.
+Inventory, Advisor, Flux Intelligence, Azure Policy, and Cost Management have independent
+scheduled requests; DuckDB writes remain serialized through one writer holding the
+PostgreSQL advisory-lock lease.
+An independent retail-price WebJob runs every six hours, discovers newly observed
+Advisor target SKU keys, and refreshes each cached Microsoft retail rate daily.
+The read-only Flux right-sizing proposal is regenerated from governed evidence
+every 72 hours by a daily due-check WebJob, and administrators can force the same
+deterministic refresh from Administration. Planners copy the system board before
+changing placements or purchase assumptions; scheduled refreshes never overwrite
+human boards.
+An independent daily-cost WebJob backfills 90 days on first collection, refreshes
+only the latest 14 days thereafter, and evaluates finalized daily spend against a
+matching-weekday median/MAD baseline. Initial and rolling queries are committed in
+bounded, newest-first date windows. Completed windows survive later throttling or
+database failures, while a partial initial scope remains retry-eligible rather
+than being promoted to rolling refresh. If the Query API persistently fails for a
+scope, an automated Cost Details fallback fills checkpointed calendar months,
+up to four reports per daily run. It does not lengthen the primary Azure sync.
+Every request records child source/scope attempts in `sync_source_runs`, allowing
+recovery to skip completed scopes and retry only unfinished work.
+If the worker exits, its sync lease is released and the replacement
+worker recovers the unfinished request. Local development uses the same consumer
+loop in embedded mode.
+
+Default schedules (each triggered WebJob's `settings.job` is authoritative):
+
+- Azure inventory and Policy posture daily at 10:00 UTC;
+- Flux Intelligence daily at 10:30 UTC;
+- Cost Management daily at 11:00 UTC;
+- daily Cost Management history and anomaly evaluation at 12:30 UTC;
+- idempotent FOCUS cost-export ingestion every six hours;
+- Azure Advisor every six hours at `:45`;
+- LogicMonitor discovery every six hours at `:10` and Azure Monitor at `:15`;
+- incremental LogicMonitor metric collection every 30 minutes in rotating, checkpointed batches;
+- Microsoft FinOps Toolkit v14 open data weekly on Sunday at 03:00 UTC;
+- Flux right-sizing proposal due-check daily at 04:05 UTC (regenerates after 72 hours);
+- retail prices every six hours at 01:15, price sheet daily at 08:50, commitments daily at 09:20, and the commitment optimizer daily at 05:30 UTC;
+- AVD every two hours at `:30`, Log Analytics guest memory every six hours at `:35`, and disk tiering every six hours at 03:45;
+- alerts and the VM power sampler every 15 minutes;
+- the dormant-storage audit on Mondays at 05:00 UTC;
+- knowledge materialization every six hours at `:20` and reconciliation daily at 06:40 UTC (when enabled).
 
 ## API
 
@@ -349,7 +395,7 @@ The table lists the main routes; about 200 exist. Not listed here: knowledge gra
 
 ## Data model
 
-**Two-plane split:** operational state in **PostgreSQL** (`FLUX_OPERATIONAL_DATABASE_ENABLED=true` in prod, `OperationalStore` pooled `pg8000`, `pg_try_advisory_lock(hashtext('flux-duckdb-writer'))` lease for the singleton writer, `analytics_apply_jobs`/`analytics_publications` + staged-payload registry, `throttle_state`, sync claims + retry state) — decomposed into domain mixins `api/virtual_tags_store.py`, `api/virtual_tags_config_store.py`, `api/cost_history_store.py`, `api/rightsizing_store.py`, `api/telemetry_store.py`, `api/planning_store.py`, `api/vm_power_hours_store.py` behind the `FluxDatabase` facade (commitment/intelligence/sync/reporting split pending). **Analytical state** in **DuckDB** (`data/flux.duckdb` default — **22 MB on dev host `192.0.2.10`**, prod export `~/flux-prod-20260808.duckdb` **9.4 GB**; `duckdb==1.4.5` exact-pinned, single-writer `*.wal`/`data/flux.duckdb.writer.lock` contention with Rill `8786` (dev-only lab, see `rill/rill.yaml`), `CHECKPOINT` before any copy; App Service persistence `/home/data/flux.duckdb`, `WEBSITE_RUN_FROM_PACKAGE=1`). In `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot` the web reads an immutable Blob snapshot via `AnalyticsSnapshotManager` (lock-free); `direct` keeps the lease-guarded read path for dev.
+**Two-plane split:** operational state in **PostgreSQL** (`FLUX_OPERATIONAL_DATABASE_ENABLED=true` in production, `OperationalStore` pooled `pg8000`, `pg_try_advisory_lock(hashtext('flux-duckdb-writer'))` lease for the singleton writer, `analytics_apply_jobs`/`analytics_publications` + staged-payload registry, `throttle_state`, sync claims + retry state) — decomposed into domain mixins `api/virtual_tags_store.py`, `api/virtual_tags_config_store.py`, `api/cost_history_store.py`, `api/rightsizing_store.py`, `api/telemetry_store.py`, `api/planning_store.py`, `api/vm_power_hours_store.py` behind the `FluxDatabase` facade (commitment/intelligence/sync/reporting split pending). **Analytical state** in **DuckDB** (`data/flux.duckdb` default; `duckdb==1.4.5` exact-pinned, single-writer `*.wal`/`data/flux.duckdb.writer.lock`, which contends with Rill on `8786` (development only, see `rill/rill.yaml`), `CHECKPOINT` before any copy; App Service persistence `/home/data/flux.duckdb`, `WEBSITE_RUN_FROM_PACKAGE=1`). In `FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot` the web reads an immutable Blob snapshot via `AnalyticsSnapshotManager` (lock-free); `direct` keeps the lease-guarded read path for dev.
 
 - **PostgreSQL operational tables** (control plane): `azure_integration`, `sync_runs`, `sync_source_runs`, `cost_history_runs`/`cost_history_scope_runs`/`cost_history_request_attempts`, `cost_details_backfill_scopes`, `focus_import_runs`, `throttle_state`, `cost_management_quota_state`, `analytics_apply_jobs`, `analytics_publications`, `cost_anomaly_reviews`, `intelligence_usage_events`/`intelligence_transcript_events`, plus planning/budget, virtual-tag, opportunity lifecycle/acknowledgement, remediation, right-sizing plan, commitment optimizer, an optional feature, VM power, SLO and alert-state tables; staged payloads live under `FLUX_ANALYTICS_STAGING_DIRECTORY`. Tables below marked *(operational plane)* live here.
 
@@ -412,14 +458,14 @@ Copy `.env.example` values into your environment or deployment settings.
 | `FLUX_COST_MANAGEMENT_THROTTLE_COOLDOWN_SECONDS` | `30` | Additional pause after a persistent Cost Management 429 before the next scope |
 | `FLUX_COST_HISTORY_INITIAL_DAYS` | `90` | One-time daily cost backfill window for a new subscription/cost type |
 | `FLUX_COST_HISTORY_REFRESH_DAYS` | `14` | Rolling daily cost window refreshed after the first successful collection |
-| `FLUX_COST_HISTORY_CHUNK_DAYS` | `14` (prod `3`) | Maximum inclusive date span committed per daily-history transaction |
+| `FLUX_COST_HISTORY_CHUNK_DAYS` | `14` | Maximum inclusive date span committed per daily-history transaction |
 | `FLUX_COST_DETAILS_BACKFILL_ENABLED` | `true` | Use asynchronous Cost Details reports when a daily Query API scope fails |
 | `FLUX_COST_DETAILS_MAX_REPORTS_PER_RUN` | `4` | Maximum monthly fallback reports generated by one daily job |
 | `FLUX_COST_DETAILS_POLL_INTERVAL_SECONDS` | `20` | Default operation polling interval when Azure omits `Retry-After` |
 | `FLUX_COST_DETAILS_MAX_POLL_ATTEMPTS` | `30` | Maximum polls for one asynchronous report |
 | `FLUX_COST_DETAILS_CURRENT_REFRESH_DAYS` | `7` | Refresh cadence for a current-month fallback checkpoint |
 | `FLUX_FOCUS_COST_ENABLED` | `true` | Enable independent FOCUS cost-export ingestion |
-| `FLUX_FOCUS_STORAGE_ACCOUNT_URL` | `https://stfluxexample.blob.core.windows.net` | Cost-export storage account |
+| `FLUX_FOCUS_STORAGE_ACCOUNT_URL` | deployment-specific; set explicitly | Cost-export storage account Blob URL |
 | `FLUX_FOCUS_STORAGE_CONTAINER` | `cost-management` | Cost-export container |
 | `FLUX_FOCUS_STORAGE_PREFIX` | `focus/` | Blob prefix scanned for manifests |
 | `FLUX_FOCUS_LOCAL_PATH` | unset | Optional downloaded-export root for governed local backfill |
@@ -430,18 +476,18 @@ Copy `.env.example` values into your environment or deployment settings.
 | `FLUX_COST_ANOMALY_BASELINE_WEEKS` | `8` | Maximum prior matching weekdays in the seasonal baseline |
 | `FLUX_COST_ANOMALY_THRESHOLD_K` | `3.5` | Robust median/MAD score required for an anomaly |
 | `FLUX_COST_ANOMALY_MINIMUM_INCREASE` | `10` | Minimum daily absolute increase in the row currency |
-| `FLUX_SYNC_WORKER_MODE` | `embedded`; `external` when `WEBSITE_SITE_NAME` is set | Embedded consumer in the web process or the singleton continuous WebJob. Production sets `embedded` (the worker runs inside gunicorn) |
-| `FLUX_OPERATIONAL_DATABASE_ENABLED` | `false` locally, `true` in prod | Use PostgreSQL (`OperationalStore`, `pg8000`, pool 8, `FLUX_OPERATIONAL_DATABASE_URL`) for sync/publish/throttle state — required for advisory-lock writer lease |
-| `FLUX_OPERATIONAL_DATABASE_URL` | `` (Key Vault reference in prod) | PostgreSQL connection string (operational plane) |
+| `FLUX_SYNC_WORKER_MODE` | `embedded`; `external` when `WEBSITE_SITE_NAME` is set | Embedded consumer in the web process or the singleton continuous WebJob. The deploy workflow sets `embedded` (the worker runs inside gunicorn) |
+| `FLUX_OPERATIONAL_DATABASE_ENABLED` | `false`; set `true` on App Service | Use PostgreSQL (`OperationalStore`, `pg8000`, pool 8, `FLUX_OPERATIONAL_DATABASE_URL`) for sync/publish/throttle state — required for advisory-lock writer lease |
+| `FLUX_OPERATIONAL_DATABASE_URL` | `` (use a Key Vault reference on App Service) | PostgreSQL connection string (operational plane) |
 | `FLUX_ANALYTICS_SNAPSHOT_MODE` | `snapshot` on App Service or when `FLUX_ENV` is `prod` (its default); `.env.example` sets `direct` | `direct` = mutable DuckDB with `writer.lock` lease; `snapshot` = immutable published snapshot via `AnalyticsSnapshotManager` (lock-free) |
 | `FLUX_ANALYTICS_SNAPSHOT_PUBLISH` | `false` | Publish a validated immutable snapshot after each data-writing job (`SnapshotPublisher`) |
 | `FLUX_SNAPSHOT_STORAGE_ACCOUNT_URL` / `FLUX_SNAPSHOT_CONTAINER` | `` / `flux-analytics-snapshots` | Private Blob storage for versioned immutable snapshots |
 | `FLUX_ANALYTICS_STAGING_DIRECTORY` | `./data/staging` | Staged analytical payloads awaiting the singleton writer (`stage_payload` via advisory-lock `idx_analytics_apply_jobs_key`) |
 | `FLUX_SYNC_CLAIM_LEASE_SECONDS` | `900` | Lease for `sync_runs` claims (`claim_next_sync` `FOR UPDATE SKIP LOCKED` + `singleton_lease`) |
-| `FLUX_WIKI_BASE_URL` | `https://wiki.example.com` | Managed Wiki-js for `search_wiki` tool |
-| `FLUX_AI_PROVIDER` | `deepseek` (prod `openrouter`) | Swappable provider (`deepseek`/`openrouter`/`foundry`), admin-switchable under Administration → AI (no restart) |
-| `FLUX_CORS_ORIGINS` | `` (closed) | Allowed origins (default-closed, no `*` with credentials) — set explicitly in prod |
-| `FLUX_DUCKDB_MEMORY_LIMIT` / `FLUX_DUCKDB_TEMP_DIRECTORY` | unset (no cap) / `<database directory>/.duckdb-tmp` (prod `1536MB` / `/home/data/.duckdb-tmp`) | DuckDB memory cap + temp spill (ART PKs avoided on >1M-row tables) |
+| `FLUX_WIKI_BASE_URL` | deployment-specific; set explicitly | Wiki.js base URL for the `search_wiki` tool |
+| `FLUX_AI_PROVIDER` | `deepseek` | Swappable provider (`deepseek`/`openrouter`/`foundry`), admin-switchable under Administration → AI (no restart) |
+| `FLUX_CORS_ORIGINS` | `` (closed) | Allowed origins (default-closed, no `*` with credentials) — set explicitly in production |
+| `FLUX_DUCKDB_MEMORY_LIMIT` / `FLUX_DUCKDB_TEMP_DIRECTORY` | unset (no cap) / `<database directory>/.duckdb-tmp` | DuckDB memory cap + temp spill (ART PKs avoided on >1M-row tables). On App Service keep the temp directory under `/home/data` |
 | `FLUX_SYNC_WORKER_POLL_SECONDS` | `5` | Queue polling interval for the durable sync worker |
 | `FLUX_DRIFT_MIN_BASELINE_POINTS` | `5` | Completed drift intervals required before anomaly classification |
 | `FLUX_DRIFT_MAD_THRESHOLD` | `3` | Median absolute deviation threshold for unusual change volume |
@@ -463,7 +509,7 @@ Copy `.env.example` values into your environment or deployment settings.
 | `FLUX_LOGICMONITOR_METRIC_HISTORY_DAYS` | `14` | Rolling governed summary window |
 | `FLUX_LOGICMONITOR_METRIC_RETENTION_DAYS` | `16` | Raw incremental sample retention (at least the history window plus 2 days; keep equal to `FLUX_TELEMETRY_SAMPLE_RETENTION_DAYS`) |
 | `FLUX_LOGICMONITOR_MAXIMUM_INSTANCES` | `8` | Per-datasource instance bound for disk and network collection |
-| `LM_BEARER_TOKEN` | empty | LogicMonitor bearer token; production resolves this from Key Vault |
+| `LM_BEARER_TOKEN` | empty | LogicMonitor bearer token; resolve it from Key Vault on App Service |
 | `FLUX_INTELLIGENCE_SNAPSHOT_AGE_DAYS` | `30` | Age threshold for the aged-snapshot review rule |
 | `FLUX_INTELLIGENCE_REQUIRED_TAGS` | empty | Comma-separated required allocation tags; empty retains the any-tag rule |
 | `FLUX_INTELLIGENCE_TAG_EXCLUDED_TYPES` | empty | Comma-separated resource types excluded from tag findings |
@@ -496,11 +542,11 @@ Copy `.env.example` values into your environment or deployment settings.
 | `FLUX_ENTRA_ADMIN_ASSIGNMENTS` | `Flux.Admin` | Admin app-role values or group IDs |
 | `FLUX_ENTRA_READER_ASSIGNMENTS` | `Flux.Reader` | Reader app-role values or group IDs |
 | `FLUX_INTELLIGENCE_AI_ENABLED` | `false` | Enables the assistant API |
-| `FLUX_DEEPSEEK_API_KEY` | empty | Backend-only provider credential; production uses a Key Vault reference |
+| `FLUX_DEEPSEEK_API_KEY` | empty | Backend-only provider credential; use a Key Vault reference on App Service |
 | `FLUX_DEEPSEEK_CHAT_MODEL` | `deepseek-v4-flash` | Default assistant model |
 | `FLUX_DEEPSEEK_BENCHMARK_MODEL` | `deepseek-v4-pro` | Explicit benchmark profile |
-| `FLUX_AI_BUDGET_USD` | `10` (prod `50`) | Evaluation budget |
-| `FLUX_AI_STOP_AT_USD` | `8` (prod `50`) | Estimated-cost stop/report threshold |
+| `FLUX_AI_BUDGET_USD` | `10` | Evaluation budget |
+| `FLUX_AI_STOP_AT_USD` | `8` | Estimated-cost stop/report threshold |
 | `FLUX_AI_USAGE_RETENTION_DAYS` | `30` | Metadata-only usage retention |
 | `FLUX_AI_TRANSCRIPT_RETENTION_DAYS` | `30` | Prompt/reply review retention; set to `0` to disable transcript storage |
 | `FLUX_AI_SLOW_REQUEST_MS` | `20000` | End-to-end threshold used by Intelligence quality diagnostics |
@@ -518,14 +564,14 @@ Copy `.env.example` values into your environment or deployment settings.
 | `FLUX_AVD_ENABLED` | `true` | Azure Virtual Desktop collection and reporting |
 | `FLUX_KNOWLEDGE_ENABLED` | `false` | Knowledge graph and estate map |
 | `FLUX_MCP_ENABLED` / `FLUX_MCP_TOKEN` | `false` / empty | Read-only `/mcp` endpoint and its bearer token |
-| `FLUX_OPENROUTER_API_KEY` / `FLUX_OPENROUTER_BASE_URL` | empty / `https://openrouter.ai/api/v1` | OpenAI-compatible provider (prod points it at a LiteLLM gateway) |
+| `FLUX_OPENROUTER_API_KEY` / `FLUX_OPENROUTER_BASE_URL` | empty / `https://openrouter.ai/api/v1` | OpenAI-compatible provider; the base URL can point at any compatible gateway (for example LiteLLM) |
 | `FLUX_OPENROUTER_CHAT_MODEL` / `FLUX_OPENROUTER_BENCHMARK_MODEL` | `google/gemini-2.5-flash-lite` / `openai/gpt-4.1-mini` | OpenAI-compatible provider models |
 | `FLUX_FOUNDRY_ENDPOINT` / `FLUX_FOUNDRY_API_KEY` / `FLUX_FOUNDRY_CHAT_MODEL` | empty | Azure AI Foundry provider |
 | `FLUX_AI_MAX_TOOL_CALLS_DEEP` / `FLUX_AI_MAX_OUTPUT_TOKENS` | `24` / `4096` | Deep-analysis tool-call bound and response token cap |
-| `FLUX_WIKI_API_TOKEN` | empty | Wiki.js token for `search_wiki`; production uses a Key Vault reference |
+| `FLUX_WIKI_API_TOKEN` | empty | Wiki.js token for `search_wiki`; use a Key Vault reference on App Service |
 | `FLUX_ALERT_WEBHOOK_URL` | empty | Teams/Slack webhook for the `flux-alerts` job; empty disables it |
-| `FLUX_SERVICENOW_INSTANCE_URL` | `https://servicenow.example.com` | ServiceNow instance for remediation packages (other `FLUX_SERVICENOW_*` settings set table, group, priority, and due days) |
-| `FLUX_SQL_WORKLOAD_SEED` | `false` (prod `true`) | Apply the SQL workload virtual tag after each sync |
+| `FLUX_SERVICENOW_INSTANCE_URL` | deployment-specific; set explicitly | ServiceNow instance for remediation packages (other `FLUX_SERVICENOW_*` settings set table, group, priority, and due days) |
+| `FLUX_SQL_WORKLOAD_SEED` | `false` | Apply the SQL workload virtual tag after each sync |
 | `FLUX_RECOVER_DATABASE_FROM_LATEST_BACKUP` | `false` | Restore the DuckDB file from the latest legacy Blob backup at startup |
 | `FLUX_DEV_SEED` | `false` | Seed demo data into an empty database |
 
@@ -545,7 +591,7 @@ Without `FLUX_TEST_POSTGRES_URL` the PostgreSQL-backed tests skip.
 
 ## Maturity
 
-**Current maturity: internal production.** Flux runs in production on the `FluxFinOps` App Service; most areas are Beta or Alpha. Per-report maturity (`production` / `preview`) is declared in `api/report_catalog.py`.
+**Current maturity:** production-capable on Azure App Service; most areas are Beta or Alpha. Per-report maturity (`production` / `preview`) is declared in `api/report_catalog.py`.
 
 | Area | Maturity | Notes |
 |---|---|---|
@@ -559,7 +605,7 @@ Without `FLUX_TEST_POSTGRES_URL` the PostgreSQL-backed tests skip.
 | Inventory drift | Alpha | Exact create/delete/resize/retier/retag/move/reconfiguration diffs with method-versioned evidence and median/MAD scope baselines. |
 | Synchronization operations | Beta | Independently scheduled source requests, persisted scope checkpoints in the PostgreSQL operational store (`FOR UPDATE SKIP LOCKED` claims), restart recovery, an administrator health center, next-run expectations, worker-stall detection, last-good retention, and one singleton worker (PostgreSQL advisory-lock lease) as the only DuckDB writer. |
 | Two-plane data model | Beta | PostgreSQL operational plane (`OperationalStore`) plus a DuckDB analytical plane with append-only history and materialized `*_current` tables, served to the web as immutable, checksummed Blob snapshots (`FLUX_ANALYTICS_SNAPSHOT_MODE=snapshot`). |
-| Backup and recovery | Alpha | Production keeps versioned analytics snapshots (latest 5 plus 14 daily) and relies on PostgreSQL Flexible Server managed backups. The legacy managed-identity Blob upload of checkpointed DuckDB files runs only when snapshot publishing is off, and recovery (`api/recovery.py`) still restores from those legacy backups only. No restore drill has been recorded for the two-plane layout. |
+| Backup and recovery | Alpha | With snapshot publishing on, versioned analytics snapshots are kept (default latest 5 plus one daily for 14 days); the operational plane relies on the PostgreSQL server's managed backups. The legacy managed-identity Blob upload of checkpointed DuckDB files runs only when snapshot publishing is off, and recovery (`api/recovery.py`) restores from those legacy backups only. A restore path for the two-plane layout is not yet automated. |
 | Cost Management | Beta | Resource cost plus Resource GUID/Pricing Model summaries, subscription/source checkpoints, persisted retry timing, Microsoft QPU retry-header support with a tenant-wide quota reservation, partial-success retention, and an automated Cost Details fallback. |
 | FOCUS cost ledger | Beta | Independent six-hourly ingestion of FOCUS v1.0 cost exports into an idempotent, manifest-keyed charge ledger with coverage, pricing, and commitment lineage; superseded windows are pruned. |
 | Cost anomalies | Beta | Durable per-scope history state, explicit billed-data latency, matching-weekday median/MAD evaluation, usage/rate decomposition (`cost-usage-rate-split-v1`), review workflow, CSV/evidence export, and explainable subscription/service/resource findings. |

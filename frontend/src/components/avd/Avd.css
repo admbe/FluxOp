@@ -1,0 +1,97 @@
+/* Virtual Desktop page (docs/AVD-MONITORING.md). Builds on the report-* classes
+   in styles.css; everything here is scoped to .avd-*. */
+
+.avd-page .avd-filter-card .filters { align-items: flex-end; border-bottom: 0; }
+.avd-collection { margin-left: auto; color: rgb(var(--text-muted)); font-size: var(--text-2xs); align-self: center; }
+.avd-alert { max-width: var(--content-max-width); margin: 0 auto var(--space-4); color: rgb(var(--warning)); border-color: rgb(var(--warning) /.25); background: rgb(var(--warning) /.06); }
+.avd-tabs { max-width: var(--content-max-width); margin: 0 auto var(--space-4); }
+.avd-panel { max-width: var(--content-max-width); margin: 0 auto; }
+.avd-tab--refreshing { opacity: .6; transition: opacity .15s ease; }
+
+.avd-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: var(--space-4); }
+.avd-metrics--compact { margin: 0 0 var(--space-4); }
+.avd-metric { padding: var(--space-4) var(--space-5); border-left: 3px solid transparent; }
+.avd-metric small { display: block; color: rgb(var(--text-muted)); font-size: var(--text-2xs); font-weight: 500; }
+.avd-metric strong { display: block; margin-top: 7px; font-size: var(--text-xl); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.avd-metric em { display: block; margin-top: 5px; color: rgb(var(--text-muted)); font-size: var(--text-2xs); font-style: normal; line-height: 1.45; }
+.avd-metric--good { border-left-color: rgb(var(--success)); }
+.avd-metric--warn { border-left-color: rgb(var(--warning)); }
+.avd-metric--bad { border-left-color: rgb(var(--danger)); }
+
+.avd-card { padding: var(--space-5); min-width: 0; }
+.avd-gap { margin-top: var(--space-4); }
+.avd-chart--tall { height: 340px; }
+.avd-table { max-height: 520px; }
+.avd-table td.num, .avd-table th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.avd-table td { vertical-align: top; }
+.avd-sub { display: block; margin-top: 2px; color: rgb(var(--text-muted)); font-size: var(--text-2xs); }
+.avd-message { max-width: 460px; white-space: normal; text-align: left !important; line-height: 1.45; }
+.avd-row-link { cursor: pointer; }
+.avd-row-link:hover td { background: rgb(var(--surface-soft)); }
+.avd-row--selected td { background: rgb(var(--primary) / .07); }
+.avd-row--attention td:first-child { box-shadow: inset 3px 0 0 rgb(var(--warning)); }
+.avd-empty { margin: 0; padding: var(--space-4) 0; color: rgb(var(--text-muted)); font-size: var(--text-sm); }
+.avd-note { margin: var(--space-4) 0 0; color: rgb(var(--text-muted)); font-size: var(--text-2xs); }
+.avd-pill-gap { margin-left: 6px; }
+.avd-link { padding: 0; border: 0; background: none; color: rgb(var(--primary-text)); font: inherit; cursor: pointer; text-align: left; }
+.avd-link:hover { text-decoration: underline; }
+
+.avd-rate { display: inline-block; min-width: 54px; padding: 2px 7px; border-radius: var(--radius-pill); font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
+.avd-rate--good { background: rgb(var(--success) / .12); color: rgb(var(--success)); }
+.avd-rate--warn { background: rgb(var(--warning) / .12); color: rgb(var(--warning)); }
+.avd-rate--bad { background: rgb(var(--danger) / .12); color: rgb(var(--danger-text)); }
+.avd-rate--none { color: rgb(var(--text-muted)); }
+
+.avd-inline-filters { display: flex; align-items: center; gap: 8px; }
+.avd-search { min-width: 220px; }
+
+.avd-detail-row td { background: rgb(var(--surface-soft)); }
+.avd-detail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 18px; margin: 0; text-align: left; }
+.avd-detail div { min-width: 0; }
+.avd-detail dt { color: rgb(var(--text-muted)); font-size: var(--text-2xs); }
+.avd-detail dd { margin: 2px 0 0; color: rgb(var(--text)); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.avd-detail--wide { grid-column: 1 / -1; }
+.avd-user-detail { margin-bottom: var(--space-4); }
+
+.avd-streams { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+
+.avd-heatmap { display: grid; gap: 3px; height: 100%; align-content: center; }
+.avd-heatmap__row { display: grid; grid-template-columns: 36px repeat(24, minmax(0, 1fr)); gap: 3px; align-items: center; }
+.avd-heatmap__label, .avd-heatmap__hour { color: rgb(var(--text-muted)); font-size: var(--text-2xs); text-align: center; }
+.avd-heatmap__label { text-align: left; }
+.avd-heatmap__cell { display: block; height: 22px; border-radius: 3px; background: rgb(var(--primary)); }
+
+@media (max-width: 1100px) {
+  .avd-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .avd-detail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .avd-collection { margin-left: 0; }
+}
+
+.avd-note--top { margin: 0 0 var(--space-3); }
+.avd-alert--inline { max-width: none; margin: 0 0 var(--space-4); align-items: flex-start; }
+.avd-limitations { margin: 0; padding-left: 16px; font-size: var(--text-xs); line-height: 1.5; }
+
+/* Diagnostics: error categories and per-code guidance. */
+.avd-categories { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: var(--space-4); }
+.avd-category { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; padding: 12px 14px; border: 1px solid rgb(var(--border)); border-radius: var(--radius-md); background: rgb(var(--surface)); color: inherit; text-align: left; cursor: pointer; }
+.avd-category:hover { border-color: rgb(var(--primary) / .45); }
+.avd-category:focus-visible { outline: 2px solid rgb(var(--primary)); outline-offset: 2px; }
+.avd-category--selected { border-color: rgb(var(--primary)); background: rgb(var(--primary) / .06); }
+.avd-category__label { font-size: var(--text-xs); color: rgb(var(--text-muted)); }
+.avd-category__value { font-size: 1.35rem; font-weight: 600; }
+.avd-category__detail { font-size: var(--text-2xs); color: rgb(var(--text-muted)); overflow-wrap: anywhere; }
+.avd-guidance { margin: 12px 14px 14px; padding: 12px 14px; border: 1px solid rgb(var(--border)); border-radius: var(--radius-md); background: rgb(var(--surface-soft)); font-size: var(--text-xs); }
+.avd-guidance__head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.avd-guidance__list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0 0 8px; }
+.avd-guidance__list dt { color: rgb(var(--text-muted)); }
+.avd-guidance__list dd { margin: 0; line-height: 1.45; }
+@media (max-width: 640px) {
+  .avd-guidance__list { grid-template-columns: minmax(0, 1fr); }
+}
+.avd-guidance__list dd.avd-message { max-width: none; max-height: 7.5em; overflow: auto; overflow-wrap: anywhere; }
+
+/* Estate cost and demand profile. */
+.avd-inputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 14px; margin-bottom: var(--space-4); }
+.avd-input input[type="number"] { width: 100%; min-width: 110px; }
+.avd-stack-total td { font-weight: 600; border-top: 1px solid rgb(var(--border)); }
+.avd-row--muted td { color: rgb(var(--text-muted)); }

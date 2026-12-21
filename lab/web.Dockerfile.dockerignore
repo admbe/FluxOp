@@ -1,0 +1,8 @@
+# Build context is the repository root; the web image needs only frontend/.
+*
+!frontend
+frontend/node_modules
+frontend/dist
+frontend/test-results
+frontend/.playwright
+frontend/*.tsbuildinfo

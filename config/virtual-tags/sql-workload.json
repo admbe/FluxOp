@@ -1,0 +1,85 @@
+{
+  "format": "flux.virtual-tags.config",
+  "schemaVersion": 1,
+  "exportedAt": "2026-09-16T00:00:00+00:00",
+  "exportedBy": "Flux shipped configuration (docs/SQL-WORKLOADS.md)",
+  "dimensions": [
+    {
+      "key": "workload",
+      "name": "Workload",
+      "description": "The workload family a resource serves. SQL marks every SQL Server / Azure SQL resource: Azure SQL servers, databases and managed instances, SQL IaaS registrations, Arc-enabled SQL instances and databases, SQL Server virtual machines and their disks and NICs.",
+      "status": "active",
+      "position": 0
+    },
+    {
+      "key": "sql-edition",
+      "name": "SQL edition",
+      "description": "SQL Server edition (Enterprise, Standard, Express, Developer, Web, Unknown) from the SQL IaaS registration, the marketplace image, or the Arc SQL instance. Written per resource by the SQL workload seed.",
+      "status": "active",
+      "position": 0
+    },
+    {
+      "key": "sql-licence",
+      "name": "SQL licence",
+      "description": "SQL Server licence model (AHUB, PAYG, DR, NotSet) from the SQL IaaS registration or the Arc SQL instance. Written per resource by the SQL workload seed.",
+      "status": "active",
+      "position": 0
+    }
+  ],
+  "rules": [
+    {
+      "ruleId": "7c0b1a7e-5a1e-4d61-9a6a-2f6c1e0f0001",
+      "name": "SQL resource types",
+      "tagKey": "workload",
+      "tagValue": "SQL",
+      "effect": "include",
+      "priority": 100,
+      "status": "active",
+      "effectiveFrom": null,
+      "effectiveTo": null,
+      "conditions": {
+        "combinator": "and",
+        "conditions": [
+          {
+            "field": "resourceType",
+            "operator": "starts_with",
+            "values": [
+              "microsoft.sql/",
+              "microsoft.sqlvirtualmachine/",
+              "microsoft.azurearcdata/sqlserverinstances"
+            ]
+          }
+        ],
+        "groups": []
+      }
+    },
+    {
+      "ruleId": "7c0b1a7e-5a1e-4d61-9a6a-2f6c1e0f0002",
+      "name": "SQL-named virtual machines",
+      "tagKey": "workload",
+      "tagValue": "SQL",
+      "effect": "include",
+      "priority": 110,
+      "status": "active",
+      "effectiveFrom": null,
+      "effectiveTo": null,
+      "conditions": {
+        "combinator": "and",
+        "conditions": [
+          {
+            "field": "resourceType",
+            "operator": "equals",
+            "value": "microsoft.compute/virtualmachines"
+          },
+          {
+            "field": "name",
+            "operator": "matches",
+            "value": "*sql*"
+          }
+        ],
+        "groups": []
+      }
+    }
+  ],
+  "overrides": []
+}

@@ -1,0 +1,165 @@
+# Flux lab (namespace flux-lab on the lab cluster). Applied by the root Tiltfile; see docs/DEV-LAB.md.
+#
+# One pod, two containers sharing localhost:
+#   api  FastAPI under `uvicorn --reload` on :8765, serving a synthetic DuckDB that
+#        scripts/lab_seed.py generates into the pod's emptyDir at start.
+#   web  The Vite dev server on :18765; its /api proxy targets 127.0.0.1:8765 (frontend/vite.config.ts).
+#
+# Offline by construction: no Azure credential, Key Vault reference or model key is configured;
+# collectors never start (no embedded sync worker); every outbound endpoint Flux reads from the
+# environment points at a closed loopback port; and the NetworkPolicy denies all ingress and egress.
+# The lab is reachable only through `kubectl port-forward` (Tilt opens it).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: flux-lab-isolated
+  namespace: flux-lab
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flux-lab
+  namespace: flux-lab
+spec:
+  selector:
+    app: flux-lab
+  ports:
+    - name: web
+      port: 18765
+      targetPort: web
+    - name: api
+      port: 8765
+      targetPort: api
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flux-lab
+  namespace: flux-lab
+  labels:
+    app: flux-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: flux-lab
+  template:
+    metadata:
+      labels:
+        app: flux-lab
+    spec:
+      imagePullSecrets:
+        - name: lab-registry
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 2Gi
+      containers:
+        - name: api
+          image: flux-lab-api
+          ports:
+            - name: api
+              containerPort: 8765
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          env:
+            - { name: FLUX_ENV, value: lab }
+            - { name: FLUX_BUILD_COMMIT, value: lab }
+            - { name: FLUX_DUCKDB_PATH, value: /data/flux.duckdb }
+            - { name: FLUX_KNOWLEDGE_DUCKDB_PATH, value: /data/flux-knowledge.duckdb }
+            - { name: FLUX_SNAPSHOT_LOCAL_DIRECTORY, value: /data/snapshots }
+            - { name: FLUX_SNAPSHOT_CACHE_DIRECTORY, value: /data/snapshot-cache }
+            - { name: FLUX_ANALYTICS_STAGING_DIRECTORY, value: /data/staging }
+            - { name: FLUX_TELEMETRY_BOOTSTRAP_ROOT, value: /data/telemetry-bootstrap }
+            - { name: FLUX_FINOPS_TOOLKIT_CACHE_ROOT, value: /data/finops-toolkit }
+            # Development planes: DuckDB for both, direct reads, no snapshot publishing.
+            - { name: FLUX_ANALYTICS_SNAPSHOT_MODE, value: direct }
+            - { name: FLUX_OPERATIONAL_DATABASE_ENABLED, value: "false" }
+            # No collector runs: the web never claims queued synchronizations.
+            - { name: FLUX_SYNC_WORKER_MODE, value: external }
+            - { name: FLUX_AUTH_MODE, value: mock }
+            - { name: FLUX_ALLOW_MOCK_AUTH, value: "true" }
+            - { name: FLUX_MOCK_USER_NAME, value: Lab Administrator }
+            - { name: FLUX_MOCK_USER_EMAIL, value: lab@flux.invalid }
+            - { name: FLUX_COST_MANAGEMENT_ENABLED, value: "false" }
+            - { name: FLUX_COST_DETAILS_BACKFILL_ENABLED, value: "false" }
+            - { name: FLUX_AVD_ENABLED, value: "false" }
+            - { name: FLUX_FINOPS_TOOLKIT_AHB_ENABLED, value: "false" }
+            - { name: FLUX_INTELLIGENCE_AI_ENABLED, value: "false" }
+            - { name: FLUX_MCP_ENABLED, value: "false" }
+            - { name: FLUX_KNOWLEDGE_ENABLED, value: "false" }
+            - { name: FLUX_AZURE_MANAGEMENT_ENDPOINT, value: "http://127.0.0.1:9" }
+            - { name: FLUX_RETAIL_PRICES_ENDPOINT, value: "http://127.0.0.1:9" }
+            - { name: FLUX_FOCUS_STORAGE_ACCOUNT_URL, value: "http://127.0.0.1:9" }
+            - { name: FLUX_WIKI_BASE_URL, value: "http://127.0.0.1:9" }
+            - { name: FLUX_SERVICENOW_INSTANCE_URL, value: "http://127.0.0.1:9" }
+            - { name: FLUX_DEEPSEEK_BASE_URL, value: "http://127.0.0.1:9/v1" }
+            - { name: FLUX_OPENROUTER_BASE_URL, value: "http://127.0.0.1:9/v1" }
+          # Exec probes run inside the container, so the isolation policy does not affect them.
+          # The seed runs before uvicorn starts (about 10 s); waiting keeps refused-connection probe
+          # failures out of the Tilt log.
+          startupProbe:
+            exec:
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=4)"]
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=4)"]
+            periodSeconds: 15
+            timeoutSeconds: 5
+          # The server holds about 0.3 GiB; lab-tests-full runs four test processes beside it.
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+            limits:
+              memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+        - name: web
+          image: flux-lab-web
+          ports:
+            - name: web
+              containerPort: 18765
+          startupProbe:
+            exec:
+              command: ["node", "-e", "fetch('http://127.0.0.1:18765/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["node", "-e", "fetch('http://127.0.0.1:18765/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+            periodSeconds: 15
+            timeoutSeconds: 5
+          # Vite holds about 0.3 GiB; lab-web-lint and lab-web-build run tsc -b beside it.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]

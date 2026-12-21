@@ -1,0 +1,66 @@
+# Exact versions of every production package, taken from the build that ran in production
+# from 2026-08-25 (App Service package 20260825191351.zip, commit 1792f30).
+#
+# requirements.txt pins only direct dependencies. On 2026-09-11 a Gitea deploy resolved anyio
+# 4.15.1, which imports typing_extensions.sentinel. App Service's Python agent puts an older
+# typing_extensions from /agents/python/common ahead of the app's packages, so every request
+# failed with ImportError until the previous package was restored.
+#
+# Used with -c by the CI and deploy workflows. Change a version here on purpose, then deploy.
+#
+# Deliberate changes since that build: 2026-09-26 fastapi 0.120.1 / starlette 0.49.3 (CVE-2025-62727,
+# adds annotated-doc) and opencensus-ext-azure replaced by azure-monitor-opentelemetry-exporter (adds
+# opentelemetry-api/sdk/semantic-conventions, msrest, oauthlib, requests-oauthlib; drops the opencensus,
+# google-api-core, google-auth, protobuf, proto-plus and pyasn1 packages only opencensus needed).
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.14.2
+asn1crypto==1.5.1
+azure-core==1.41.0
+azure-identity==1.25.3
+azure-monitor-opentelemetry-exporter==1.0.0b57
+azure-storage-blob==12.30.0
+certifi==2026.7.22
+cffi==2.1.1
+charset-normalizer==3.5.1
+click==8.4.2
+cryptography==50.0.0
+Deprecated==1.3.1
+duckdb==1.4.5
+et_xmlfile==2.0.0
+fastapi==0.120.1
+filelock==3.32.4
+greenlet==3.5.5
+h11==0.16.0
+idna==3.19
+isodate==0.7.2
+limits==3.14.1
+msal-extensions==1.3.1
+msal==1.38.0
+msrest==0.7.1
+oauthlib==3.3.1
+openpyxl==3.1.5
+opentelemetry-api==1.44.0
+opentelemetry-sdk==1.44.0
+opentelemetry-semantic-conventions==0.65b0
+packaging==24.2
+pg8000==1.31.5
+psutil==7.2.2
+pycparser==3.0
+pydantic==2.11.7
+pydantic_core==2.33.2
+PyJWT==2.13.0
+python-dateutil==2.9.0.post0
+pytz==2026.3.post1
+requests==2.34.2
+requests-oauthlib==2.0.0
+scramp==1.4.17
+six==1.17.0
+slowapi==0.1.10
+SQLAlchemy==2.0.52
+starlette==0.49.3
+typing-inspection==0.4.4
+typing_extensions==4.16.0
+urllib3==2.7.0
+uvicorn==0.35.0
+wrapt==2.3.0

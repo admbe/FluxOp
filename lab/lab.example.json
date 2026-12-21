@@ -1,0 +1,4 @@
+{
+  "context": "<kube context of the lab cluster>",
+  "registry": "<registry host>/<private organisation>"
+}

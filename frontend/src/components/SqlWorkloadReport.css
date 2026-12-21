@@ -1,0 +1,45 @@
+/* Reports > SQL and the SQL workload seed card (SqlWorkloadReport.tsx,
+ * SqlWorkloadSeedCard.tsx). Builds on the shared report classes. */
+
+.sqlw { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
+/* Tables declare min-width: 1100px; without minmax(0, 1fr) and min-width: 0 the
+ * single grid track grows to the widest table, each card overflows the page by
+ * a different amount and the centred cards render as a staircase. */
+.sqlw > * { min-width: 0; }
+/* .report-wide-card centres with auto margins; on a grid item that means
+ * shrink-to-fit, so a card wraps its 1100px table instead of scrolling it. */
+.sqlw > .report-wide-card { margin-left: 0; margin-right: 0; width: 100%; }
+.sqlw__toolbar { display: flex; align-items: center; gap: 12px; }
+.sqlw__toolbar .button { text-decoration: none; }
+.sqlw__metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--space-4); }
+.sqlw__metrics .report-metric strong { font-size: var(--text-lg); overflow-wrap: anywhere; }
+.sqlw__table table { min-width: 1100px; }
+.sqlw__table td small { display: block; }
+.sqlw__tag { display: grid; gap: var(--space-4); padding: var(--space-5); }
+.sqlw__tag--missing { border-color: rgb(var(--warning) / .5); }
+.sqlw__tag-status { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; }
+.sqlw__tag-status svg { margin-top: 3px; color: rgb(var(--primary-text)); }
+.sqlw__tag-status p { margin: 4px 0 0; }
+.sqlw__limitations ul { margin: 8px 0 0; padding-left: 18px; color: rgb(var(--text-muted)); font-size: var(--text-xs); }
+
+.sqlw-seed { display: grid; gap: var(--space-3); }
+.sqlw-seed__head { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; }
+.sqlw-seed__head svg { margin-top: 3px; color: rgb(var(--primary-text)); }
+.sqlw-seed__head p { margin: 4px 0 0; font-size: var(--text-xs); }
+.sqlw-seed__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.sqlw-seed__counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin: 0; font-size: var(--text-xs); }
+.sqlw-seed__counts div { display: grid; gap: 2px; }
+.sqlw-seed__counts dt { color: rgb(var(--text-muted)); }
+.sqlw-seed__counts dd { margin: 0; font-weight: 600; }
+.sqlw-seed__errors { margin: 0; padding-left: 18px; color: rgb(var(--danger-text)); font-size: var(--text-xs); }
+.sqlw-seed--compact .sqlw-seed__head strong { font-size: var(--text-sm); }
+
+/* Posture view */
+.sqlw__posture-status { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: var(--space-5); }
+.sqlw__posture-status svg { margin-top: 3px; color: rgb(var(--primary-text)); }
+.sqlw__posture-status p { margin: 4px 0 0; }
+.sqlw__flags { margin: 0; padding-left: 16px; font-size: var(--text-2xs); color: rgb(var(--warning)); }
+.sqlw__activity-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--space-4); margin-bottom: var(--space-4); }
+.sqlw__activity-summary h4 { margin: 0 0 6px; font-size: var(--text-xs); color: rgb(var(--text-muted)); text-transform: uppercase; letter-spacing: .04em; }
+.sqlw__activity-summary ul { margin: 0; padding: 0; list-style: none; font-size: var(--text-xs); }
+.sqlw__activity-summary li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid rgb(var(--border)); overflow-wrap: anywhere; }

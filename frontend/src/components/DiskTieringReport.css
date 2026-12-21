@@ -1,0 +1,54 @@
+/* Reports -> Disk tiering. Builds on the shared report classes in styles.css. */
+
+.disk-tiering { max-width: var(--content-max-width); margin: 0 auto; display: grid; gap: var(--space-4); }
+.disk-tiering .report-metrics-grid { margin-bottom: 0; }
+.disk-tiering .report-metric small { line-height: 1.45; }
+
+.disk-tiering-overview .chart-title p .pill { margin-left: 6px; vertical-align: middle; }
+
+.disk-tiering-matrix { max-height: none; }
+.disk-tiering-matrix th[scope="row"] { position: static; padding: 9px 10px; text-align: left; text-transform: none; letter-spacing: 0; }
+.disk-tiering-matrix td, .disk-tiering-matrix th { text-align: right; }
+.disk-tiering-matrix th:first-child { text-align: left; }
+.disk-tiering-matrix button { display: inline-grid; justify-items: end; gap: 2px; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: rgb(var(--text)); font: inherit; cursor: pointer; }
+.disk-tiering-matrix button:hover, .disk-tiering-matrix button:focus-visible { background: rgb(var(--primary) / .08); outline: none; }
+.disk-tiering-matrix button small { color: rgb(var(--text-muted)); font-size: var(--text-2xs); }
+
+.disk-tiering-limitations { margin: 14px 0 0; padding-left: 18px; color: rgb(var(--text-muted)); font-size: var(--text-xs); line-height: 1.5; }
+
+.disk-tiering-thresholds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 12px; align-items: end; }
+.disk-tiering-thresholds label { display: grid; gap: 6px; color: rgb(var(--text-muted)); font-size: var(--text-2xs); }
+.disk-tiering-thresholds input { min-height: 36px; padding: 0 10px; border: 1px solid rgb(var(--border)); border-radius: 9px; background: rgb(var(--input-bg)); color: rgb(var(--text)); font-size: var(--text-base); }
+.disk-tiering-thresholds__actions { display: flex; gap: 8px; }
+.disk-tiering-error { margin: 10px 0 0; color: rgb(var(--danger-text)); font-size: var(--text-xs); }
+
+.disk-tiering-table-card { padding: 0; overflow: hidden; }
+.disk-tiering-toggle { display: inline-flex; align-items: center; gap: 6px; color: rgb(var(--text-muted)); font-size: var(--text-sm); }
+.disk-tiering-count { margin-left: auto; color: rgb(var(--text-muted)); font-size: var(--text-sm); }
+
+.disk-tiering-table { max-height: 680px; overflow: auto; }
+.disk-tiering-table table { width: 100%; border-collapse: collapse; font-size: var(--text-xs); }
+.disk-tiering-table th { position: sticky; top: 0; z-index: 1; padding: 0; background: rgb(var(--surface)); text-align: left; white-space: nowrap; }
+.disk-tiering-table th button { width: 100%; padding: 9px 10px; border: 0; background: none; color: rgb(var(--text-muted)); font: inherit; font-size: var(--text-2xs); font-weight: 600; letter-spacing: .05em; text-align: inherit; text-transform: uppercase; cursor: pointer; }
+.disk-tiering-table th[aria-sort="ascending"] button, .disk-tiering-table th[aria-sort="descending"] button { color: rgb(var(--text)); }
+.disk-tiering-table td { padding: 9px 10px; border-top: 1px solid rgb(var(--border)); color: rgb(var(--text-muted-bright)); vertical-align: top; white-space: nowrap; }
+.disk-tiering-table .is-numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.disk-tiering-table tr.is-expanded td { background: rgb(var(--primary) / .04); }
+
+.disk-tiering-disk { display: grid; gap: 2px; padding: 0; border: 0; background: none; color: rgb(var(--text)); font: inherit; text-align: left; cursor: pointer; }
+.disk-tiering-disk strong { font-weight: 600; }
+.disk-tiering-disk small { color: rgb(var(--text-muted)); font-size: var(--text-2xs); }
+.disk-tiering-disk:focus-visible { outline: 2px solid rgb(var(--primary)); outline-offset: 2px; border-radius: 4px; }
+
+.disk-tiering-detail td { white-space: normal; background: rgb(var(--primary) / .04); }
+.disk-tiering-detail p { margin: 0 0 8px; color: rgb(var(--text)); line-height: 1.5; }
+.disk-tiering-detail dl { display: grid; gap: 4px; margin: 0; }
+.disk-tiering-detail dl div { display: grid; grid-template-columns: 120px 1fr; gap: 10px; }
+.disk-tiering-detail dt { color: rgb(var(--text-muted)); }
+.disk-tiering-detail dd { margin: 0; line-height: 1.45; }
+
+.disk-tiering-more { display: flex; justify-content: center; padding: 12px; border-top: 1px solid rgb(var(--border)); }
+
+@media (max-width: 1100px) {
+  .disk-tiering-thresholds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

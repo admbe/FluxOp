@@ -12,6 +12,12 @@ path: production is still built, tested and deployed only by the CI and deploy p
 | Lab | Namespace `flux-lab` on the lab cluster, driven by Tilt | A few seconds from saving an `api/` file to the restarted API; under a second from saving a `frontend/` file to the updated page | Does this source boot, render on a representative estate, and pass the Python suite, lint and build in the CI toolchain |
 | CI | Gitea `Flux CI / build` | Tens of minutes | The merge gate |
 
+![The three loops: the workstation with its local loop, the lab registry, the flux-lab namespace on the lab cluster, Gitea, and production on Azure App Service](diagrams/flux-lab.svg)
+
+The picture is a [homelab-diagram](https://github.com/Goblinmine/homelab-diagram) project,
+`docs/diagrams/flux-lab.homelab.json`. To change it, open that file in the editor, then export the SVG
+over `docs/diagrams/flux-lab.svg`. It carries no lab address or identifier, like the rest of this page.
+
 ## What runs
 
 The root `Tiltfile` builds two images from this checkout, pushes them to a private path of the lab

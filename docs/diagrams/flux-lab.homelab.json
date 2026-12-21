@@ -1,0 +1,127 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Goblinmine/homelab-diagram/main/schema/homelab-diagram.schema.json",
+  "schemaVersion": 3,
+  "meta": {
+    "title": "Flux lab loop",
+    "labels": ["Local, lab and CI loops · delivery to App Service", "Source: docs/DEV-LAB.md · lab/runtime.yaml · Tiltfile"]
+  },
+  "redaction": { "domain": true, "domainPlaceholder": "redacted.com", "ssidNames": true, "fields": true, "publicIps": true },
+  "vlans": [
+    { "id": "lab", "name": "Lab", "color": "#58a6ff", "note": "workstation, cluster, registry, CI · addresses stay out of the repo" },
+    { "id": "flux-lab", "tag": "namespace", "name": "flux-lab", "color": "#f0883e", "note": "NetworkPolicy flux-lab-isolated · no ingress, no egress" }
+  ],
+  "linkTypes": [
+    { "id": "port-forward", "name": "kubectl port-forward", "color": "#f0883e", "pattern": "dotted", "width": 1.6, "end": "arrow" }
+  ],
+  "nodes": [
+    { "kind": "title", "id": "title" },
+    { "kind": "vlanTable", "id": "networks" },
+    { "kind": "legend", "id": "legend" },
+    {
+      "kind": "note", "id": "boundaries",
+      "text": "Lab boundaries\n• Synthetic data only: scripts/lab_seed.py, fixed seed, 240 resources\n• Offline: no Azure credential, Key Vault reference, model key or MCP token\n• Mock sign-in: every request is Lab Administrator\n• Reached only through kubectl port-forward: no Ingress, LoadBalancer or DNS name\n• Not a release source: lab images report commit \"lab\" and are never promoted"
+    },
+
+    {
+      "kind": "device", "id": "workstation", "role": "workstation", "name": "workstation", "type": "dev PC",
+      "icons": ["glyph-desktop"], "vlan": "lab", "url": "http://localhost:10352",
+      "services": [
+        { "icon": "glyph-app", "name": "Tilt", "note": "UI :10352 · live update" },
+        { "icon": "glyph-docker", "name": "Docker", "note": "builds both lab images" },
+        { "icon": "kubernetes", "name": "kubectl", "note": "port-forward · exec" }
+      ],
+      "fields": [
+        { "name": "Tilt", "value": "0.37.8 or later" },
+        { "name": "Lab config", "value": "lab/lab.local.json (untracked): kube context and registry path" },
+        { "name": "Flux through Vite", "value": "http://localhost:18765" },
+        { "name": "API health", "value": "http://localhost:18766/api/health" }
+      ],
+      "notes": "tilt up --port 10352. The Tiltfile refuses any kube context other than the one in lab/lab.local.json."
+    },
+    { "kind": "zone", "id": "local-loop", "parent": "workstation", "name": "Local loop · seconds, against the local database", "columns": 2 },
+    { "kind": "item", "id": "local-api", "parent": "local-loop", "column": 0, "type": "APP", "name": "Flux API", "icons": ["fastapi"], "note": "python app.py · :8765" },
+    { "kind": "item", "id": "local-vite", "parent": "local-loop", "column": 1, "type": "APP", "name": "Vite dev server", "icons": ["vite"], "note": "npm run dev · :5173" },
+    { "kind": "item", "id": "local-rill", "parent": "local-loop", "column": 0, "type": "APP", "name": "Rill", "icons": ["glyph-app"], "note": "optional explore · :8786" },
+    { "kind": "item", "id": "local-pg", "parent": "local-loop", "column": 1, "type": "DOCKER", "name": "postgres:16", "icons": ["postgresql"], "note": "contract tests · :55432" },
+
+    {
+      "kind": "device", "id": "registry", "role": "server", "name": "lab registry", "type": "container registry",
+      "icons": ["glyph-container"], "vlan": "lab",
+      "notes": "A private organisation path of the lab registry. The workstation pushes; the cluster pulls with the lab-registry secret in namespace flux-lab."
+    },
+    { "kind": "zone", "id": "registry-images", "parent": "registry", "name": "Private path", "columns": 1 },
+    { "kind": "item", "id": "img-api", "parent": "registry-images", "type": "IMAGE", "name": "flux-lab-api", "icons": ["python"], "note": "lab/api.Dockerfile · Python 3.12" },
+    { "kind": "item", "id": "img-web", "parent": "registry-images", "type": "IMAGE", "name": "flux-lab-web", "icons": ["nodejs"], "note": "lab/web.Dockerfile · Node 22" },
+
+    {
+      "kind": "device", "id": "lab-cluster", "role": "cluster", "name": "lab cluster", "type": "Kubernetes",
+      "icons": ["kubernetes"], "vlan": "lab",
+      "notes": "Namespace flux-lab is created once by hand, with the pull secret; tilt down removes the lab objects and leaves both."
+    },
+    { "kind": "zone", "id": "ns-flux-lab", "parent": "lab-cluster", "name": "Namespace flux-lab · deny all ingress and egress", "vlan": "flux-lab", "columns": 2 },
+    { "kind": "group", "id": "pod-flux-lab", "parent": "ns-flux-lab", "name": "Pod flux-lab", "column": 0 },
+    {
+      "kind": "item", "id": "lab-api", "parent": "pod-flux-lab", "type": "CONTAINER", "name": "api", "icons": ["fastapi"],
+      "note": "uvicorn --reload · :8765",
+      "rows": [
+        { "icon": "python", "name": "lab_seed.py", "note": "synthetic estate · ~10 s" },
+        { "icon": "glyph-shield", "name": "lab-pytest", "note": "pytest -q" },
+        { "icon": "glyph-shield", "name": "lab-tests-full", "note": "CI gate · PostgreSQL 16" }
+      ],
+      "fields": [ { "name": "Requests", "value": "250m CPU · 768 MiB" }, { "name": "Memory limit", "value": "3 GiB" } ]
+    },
+    {
+      "kind": "item", "id": "lab-web", "parent": "pod-flux-lab", "type": "CONTAINER", "name": "web", "icons": ["vite"],
+      "note": "Vite :18765 · /api → api :8765",
+      "rows": [
+        { "icon": "glyph-shield", "name": "lab-web-lint", "note": "tsc -b · eslint" },
+        { "icon": "glyph-shield", "name": "lab-web-build", "note": "tsc -b · vite build" }
+      ],
+      "fields": [ { "name": "Requests", "value": "100m CPU · 512 MiB" }, { "name": "Memory limit", "value": "2 GiB" } ]
+    },
+    {
+      "kind": "item", "id": "lab-data", "parent": "pod-flux-lab", "type": "VOLUME", "name": "/data", "icons": ["glyph-pool"],
+      "note": "emptyDir · 2 Gi",
+      "rows": [ { "name": "flux.duckdb", "note": "synthetic · ~29 MB" } ]
+    },
+    { "kind": "group", "id": "ns-objects", "parent": "ns-flux-lab", "name": "Objects", "column": 1 },
+    { "kind": "item", "id": "svc-flux-lab", "parent": "ns-objects", "type": "SERVICE", "name": "flux-lab", "icons": ["glyph-nic"], "note": "web 18765 · api 8765" },
+    { "kind": "item", "id": "secret-registry", "parent": "ns-objects", "type": "SECRET", "name": "lab-registry", "icons": ["glyph-shield"], "note": "image pull secret" },
+    { "kind": "item", "id": "netpol", "parent": "ns-objects", "type": "NETPOL", "name": "flux-lab-isolated", "icons": ["glyph-block"], "note": "all pods · Ingress + Egress" },
+
+    {
+      "kind": "device", "id": "gitea", "role": "server", "name": "gitea", "type": "Gitea",
+      "icons": ["gitea"], "vlan": "lab",
+      "services": [
+        { "icon": "glyph-shield", "name": "Flux CI / build", "note": "the merge gate" },
+        { "icon": "glyph-app", "name": "Deploy workflow", "note": "stamps version.json" }
+      ],
+      "serviceColumns": 1
+    },
+
+    {
+      "kind": "device", "id": "azure", "role": "cloud", "name": "Flux production", "type": "Azure",
+      "icons": ["azure"],
+      "notes": "Built, tested and deployed only by the CI and deploy pipeline. The lab never reaches it."
+    },
+    { "kind": "zone", "id": "prod-appservice", "parent": "azure", "name": "App Service", "columns": 1 },
+    { "kind": "item", "id": "prod-web", "parent": "prod-appservice", "type": "APP", "name": "Flux web", "icons": ["fastapi"], "note": "FastAPI + React · :8000 · Easy Auth" },
+    { "kind": "item", "id": "prod-webjobs", "parent": "prod-appservice", "type": "WEBJOBS", "name": "collectors", "icons": ["azure-cost-management"], "note": "sync worker + 25 triggered jobs" },
+    { "kind": "zone", "id": "prod-data", "parent": "azure", "name": "Data", "columns": 1 },
+    { "kind": "item", "id": "prod-pg", "parent": "prod-data", "type": "DB", "name": "PostgreSQL", "icons": ["azure-postgres-server"], "note": "operational plane" },
+    { "kind": "item", "id": "prod-blob", "parent": "prod-data", "type": "BLOB", "name": "analytics snapshots", "icons": ["azure-storage-accounts"], "note": "immutable DuckDB snapshots" },
+    { "kind": "item", "id": "prod-kv", "parent": "prod-data", "type": "VAULT", "name": "Key Vault", "icons": ["azure-keyvault"], "note": "secret references" }
+  ],
+  "links": [
+    { "id": "ws-push", "kind": "flow", "a": { "node": "workstation" }, "b": { "node": "registry" }, "label": "docker push" },
+    { "id": "registry-pull", "kind": "flow", "a": { "node": "registry" }, "b": { "node": "ns-flux-lab" }, "label": "image pull" },
+    { "id": "ws-sync", "kind": "flow", "a": { "node": "workstation" }, "b": { "node": "ns-flux-lab" }, "label": "Tilt file sync · kubectl exec" },
+    { "id": "port-forward", "kind": "console", "type": "port-forward", "a": { "node": "workstation" }, "b": { "node": "ns-flux-lab" }, "label": "18765 web · 18766 api" },
+    { "id": "web-api", "kind": "flow", "a": { "node": "lab-web" }, "b": { "node": "lab-api" } },
+    { "id": "api-data", "kind": "flow", "a": { "node": "lab-api" }, "b": { "node": "lab-data" }, "label": "DuckDB" },
+    { "id": "ws-git", "kind": "flow", "a": { "node": "workstation" }, "b": { "node": "gitea" }, "label": "git push · pull request" },
+    { "id": "ci-deploy", "kind": "flow", "a": { "node": "gitea" }, "b": { "node": "prod-web" }, "label": "deploy" },
+    { "id": "prod-web-pg", "kind": "flow", "a": { "node": "prod-web" }, "b": { "node": "prod-pg" }, "label": "operational state" },
+    { "id": "prod-blob-web", "kind": "flow", "a": { "node": "prod-blob" }, "b": { "node": "prod-web" }, "label": "read-only snapshot" }
+  ]
+}
